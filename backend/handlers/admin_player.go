@@ -218,8 +218,9 @@ func (s *Server) handleAdminPlayer(ctx *fasthttp.RequestCtx) {
 	// ── Daily login streak ──────────────────────────────────────────────────
 	streak := s.Store.GetStreak(playerID)
 
-	// ── Cosmetics (character customization) ──────────────────────────────────
+	// ── Cosmetics & Inventory (character customization + chests) ────────────
 	cosmetics := s.Store.GetCosmetics(playerID)
+	inv := s.Store.ReadInventorySnapshot(playerID)
 
 	// ── Connection IP history (country-resolved, most recent first) ────────────
 	// Geo lookup is lazy/cached (see game.GetIPGeo) — only ever hits the
@@ -250,6 +251,8 @@ func (s *Server) handleAdminPlayer(ctx *fasthttp.RequestCtx) {
 		"device":       device,
 		"streak":       streak,
 		"cosmetics":    cosmetics,
+		"chests":       inv.Chests,
+		"nim_balance":  inv.NIMBalance,
 		"ips":          ips,
 		"stats": map[string]any{
 			"best_score":      bestScore,
@@ -375,7 +378,7 @@ func (s *Server) handleAdminSessionPatch(ctx *fasthttp.RequestCtx) {
 			writeErr(ctx, 500, "sim_error")
 			return
 		}
-		simFlagged, simReason := game.ParseFlagReason(sess.ClientScore, result.ServerScore, 0.05)
+		simFlagged, simReason := game.ParseFlagReason(sess.ClientScore, result.ServerScore, s.Store.ScoreMismatchTolerance())
 		sess.ServerScore    = result.ServerScore
 		sess.TotalKills     = result.QuestKills
 		sess.TotalPlatforms = result.QuestPlatforms

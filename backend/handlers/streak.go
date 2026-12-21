@@ -37,7 +37,7 @@ func (s *Server) handleStreakStatus(ctx *fasthttp.RequestCtx) {
 		"next_day_nim":             st.NextDayNIM,
 		"already_claimed":          st.AlreadyClaimed,
 		"reset_at":                 st.ResetAt,
-		"calendar":                 game.StreakCalendar,
+		"calendar":                 s.Store.GetStreakCalendar(),
 		"reward_base_nim":          s.Store.StreakRewardBaseNIM(),
 		"reward_extra_per_day_nim": s.Store.StreakRewardExtraPerDayNIM(),
 		"reward_max_nim":           s.Store.StreakRewardMaxNIM(),

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="104" viewBox="0 0 112 104">
+  <defs>
+    <linearGradient id="coat" x1="0.2" y1="0.0" x2="0.8" y2="1.0">
+      <stop offset="0%" stop-color="#c97b42"/>
+      <stop offset="60%" stop-color="#a55d2c"/>
+      <stop offset="100%" stop-color="#7d4019"/>
+    </linearGradient>
+    <linearGradient id="antler" x1="0.0" y1="0.0" x2="0.0" y2="1.0">
+      <stop offset="0%" stop-color="#f2d39c"/>
+      <stop offset="100%" stop-color="#c49456"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Back prancing leg -->
+  <path d="M 30 68 L 16 84 C 14 87, 18 91, 22 88 L 36 74 Z"
+        fill="#7d4019" stroke="#3d1e0a" stroke-width="3.6" stroke-linejoin="round"/>
+  <!-- Front prancing leg -->
+  <path d="M 68 68 L 86 84 C 90 87, 94 83, 91 79 L 75 63 Z"
+        fill="url(#coat)" stroke="#3d1e0a" stroke-width="3.8" stroke-linejoin="round"/>
+
+  <!-- Cute puffy cream tail -->
+  <ellipse cx="22" cy="54" rx="7.5" ry="6" fill="#fff2dc" stroke="#3d1e0a" stroke-width="3.4"/>
+
+  <!-- Rounded Kenney-style body -->
+  <ellipse cx="48" cy="60" rx="24" ry="16" fill="url(#coat)" stroke="#3d1e0a" stroke-width="4.2"/>
+  <ellipse cx="49" cy="65" rx="14" ry="8" fill="#f7dfc0" fill-opacity="0.82"/>
+
+  <!-- Tiny frosted flying wing accent on flank -->
+  <path d="M 46 54 C 31 40, 21 43, 27 54 C 24 58, 34 62, 46 58 Z"
+        fill="#eef8ff" stroke="#4b7c9c" stroke-width="3" stroke-linejoin="round"/>
+
+  <!-- Neck & cheerful head -->
+  <path d="M 56 54 L 63 32 L 77 35 L 70 59 Z" fill="url(#coat)" stroke="#3d1e0a" stroke-width="3.8" stroke-linejoin="round"/>
+
+  <!-- Festive red collar + golden jingle bell -->
+  <path d="M 55 51 Q 65 56 75 50" fill="none" stroke="#e3222d" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="71" cy="56" r="5.2" fill="#ffd84d" stroke="#5c3b12" stroke-width="2.4"/>
+  <circle cx="70" cy="54.8" r="1.4" fill="#ffffff"/>
+
+  <!-- Branching golden-tan antlers -->
+  <path d="M 65 25 C 59 15, 52 10, 48 6 M 57 16 L 59 8 M 62 20 L 53 19"
+        fill="none" stroke="#3d1e0a" stroke-width="7.2" stroke-linecap="round"/>
+  <path d="M 65 25 C 59 15, 52 10, 48 6 M 57 16 L 59 8 M 62 20 L 53 19"
+        fill="none" stroke="url(#antler)" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M 74 24 C 77 13, 83 8, 88 5 M 80 14 L 78 6 M 78 18 L 86 17"
+        fill="none" stroke="#3d1e0a" stroke-width="7.2" stroke-linecap="round"/>
+  <path d="M 74 24 C 77 13, 83 8, 88 5 M 80 14 L 78 6 M 78 18 L 86 17"
+        fill="none" stroke="url(#antler)" stroke-width="3.6" stroke-linecap="round"/>
+
+  <!-- Head & snout -->
+  <ellipse cx="73" cy="34" rx="16.5" ry="13.5" fill="url(#coat)" stroke="#3d1e0a" stroke-width="4.2"/>
+  <ellipse cx="86" cy="37" rx="10" ry="7.8" fill="#f5d9b8" stroke="#3d1e0a" stroke-width="3.6"/>
+  <!-- Ear -->
+  <ellipse cx="59" cy="29" rx="6.5" ry="4" transform="rotate(-28 59 29)" fill="#a55d2c" stroke="#3d1e0a" stroke-width="3.2"/>
+  <!-- Friendly eye -->
+  <circle cx="77" cy="30" r="3.4" fill="#231209"/>
+  <circle cx="78" cy="28.8" r="1.2" fill="#ffffff"/>
+  <!-- Glowing bright red Rudolph nose -->
+  <circle cx="95" cy="35" r="6.8" fill="#ff2b38" stroke="#59080f" stroke-width="3"/>
+  <ellipse cx="93.2" cy="32.8" rx="2.4" ry="1.6" fill="#ffadb2"/>
+</svg>

@@ -186,6 +186,8 @@ func (s *Server) handleAdminPlayersList(ctx *fasthttp.RequestCtx) {
 		DailyCap        game.DailyCapStats `json:"daily_cap"`
 		TotalNIMReceived float64           `json:"total_nim_received"`
 		Streak          int                `json:"streak"`
+		Chests          int                `json:"chests"`
+		NIMBalance      int                `json:"nim_balance"`
 	}
 
 	out := make([]playerOut, 0, len(pageBasics))
@@ -210,6 +212,7 @@ func (s *Server) handleAdminPlayersList(ctx *fasthttp.RequestCtx) {
 			}
 		}
 
+		inv := s.Store.ReadInventorySnapshot(b.playerID)
 		out = append(out, playerOut{
 			PlayerID:        b.playerID,
 			Nickname:        b.nickname,
@@ -225,6 +228,8 @@ func (s *Server) handleAdminPlayersList(ctx *fasthttp.RequestCtx) {
 			DailyCap:        s.Store.GetDailyCapStats(b.playerID),
 			TotalNIMReceived: nimReceived[b.playerID],
 			Streak:          s.Store.GetStreak(b.playerID).Count,
+			Chests:          inv.Chests,
+			NIMBalance:      inv.NIMBalance,
 		})
 	}
 

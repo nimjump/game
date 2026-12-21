@@ -88,11 +88,18 @@ var _overlay_magnet   : Node2D
 var _overlay_speed    : Node2D
 var _overlay_star_ring: Node2D
 var _overlay_star_sprs: Array[Sprite2D] = []
+var _overlay_sleigh     : Sprite2D = null
+var _overlay_reindeer_l : Sprite2D = null
+var _overlay_reindeer_r : Sprite2D = null
+var _overlay_reins_l    : Line2D   = null
+var _overlay_reins_r    : Line2D   = null
+var _overlay_sleigh_sparkles : Array[Sprite2D] = []
 var _flame_timer      := 0.0
 var _flame_visible    := true
 # Cached overlay state — only write visible/flip when changed
 var _ov_jet    := false
 var _ov_wings  := false
+var _ov_sleigh := false
 var _ov_shield := false
 var _ov_flame  := true
 var _ov_boots  := false
@@ -168,6 +175,9 @@ const _TEX_BOOT_FLAME := preload("res://assets/particles/flame.png")
 const _TEX_PWR_MAGNET := preload("res://assets/items/powerup_magnet.png")
 const _TEX_PWR_SPEED  := preload("res://assets/items/powerup_speed.png")
 const _TEX_PWR_STAR   := preload("res://assets/items/powerup_star.png")
+const _TEX_SANTA_SLEIGH    := preload("res://assets/items/santa_sleigh.svg")
+const _TEX_REINDEER_FLYER  := preload("res://assets/items/reindeer_flyer.svg")
+const _TEX_SLEIGH_SPARKLE  := preload("res://assets/particles/portal_yellowParticle.png")
 const _BOOT_BASE_SCALE := Vector2.ONE
 
 class _HitboxOverlay extends Node2D:
@@ -462,6 +472,57 @@ func _ready() -> void:
 	_overlay_flame_r = _make_overlay("res://assets/particles/flame.png",
 		Vector2( 13.0, 35.0),
 		Vector2(0.30, 0.30), -1)
+
+	# Christmas flight override: Santa's sleigh cradle + twin flying Rudolph reindeer + golden reins
+	_overlay_sleigh = Sprite2D.new()
+	_overlay_sleigh.texture = _TEX_SANTA_SLEIGH
+	_overlay_sleigh.position = Vector2(0.0, 8.0)
+	_overlay_sleigh.scale = Vector2(0.46, 0.46)
+	_overlay_sleigh.z_index = 2
+	_overlay_sleigh.visible = false
+	add_child(_overlay_sleigh)
+
+	_overlay_reins_l = Line2D.new()
+	_overlay_reins_l.width = 2.0
+	_overlay_reins_l.default_color = Color(1.0, 0.85, 0.32, 0.92)
+	_overlay_reins_l.z_index = 1
+	_overlay_reins_l.visible = false
+	_overlay_reins_l.points = PackedVector2Array([Vector2(-14.0, 2.0), Vector2(-34.0, -32.0)])
+	add_child(_overlay_reins_l)
+
+	_overlay_reins_r = Line2D.new()
+	_overlay_reins_r.width = 2.0
+	_overlay_reins_r.default_color = Color(1.0, 0.85, 0.32, 0.92)
+	_overlay_reins_r.z_index = 1
+	_overlay_reins_r.visible = false
+	_overlay_reins_r.points = PackedVector2Array([Vector2(14.0, 2.0), Vector2(34.0, -32.0)])
+	add_child(_overlay_reins_r)
+
+	_overlay_reindeer_l = Sprite2D.new()
+	_overlay_reindeer_l.texture = _TEX_REINDEER_FLYER
+	_overlay_reindeer_l.position = Vector2(-35.0, -38.0)
+	_overlay_reindeer_l.scale = Vector2(0.36, 0.36)
+	_overlay_reindeer_l.flip_h = true
+	_overlay_reindeer_l.z_index = 3
+	_overlay_reindeer_l.visible = false
+	add_child(_overlay_reindeer_l)
+
+	_overlay_reindeer_r = Sprite2D.new()
+	_overlay_reindeer_r.texture = _TEX_REINDEER_FLYER
+	_overlay_reindeer_r.position = Vector2(35.0, -38.0)
+	_overlay_reindeer_r.scale = Vector2(0.36, 0.36)
+	_overlay_reindeer_r.z_index = 3
+	_overlay_reindeer_r.visible = false
+	add_child(_overlay_reindeer_r)
+
+	for _sp_i in 3:
+		var sp := Sprite2D.new()
+		sp.texture = _TEX_SLEIGH_SPARKLE
+		sp.scale = Vector2(0.18, 0.18)
+		sp.z_index = 1
+		sp.visible = false
+		add_child(sp)
+		_overlay_sleigh_sparkles.append(sp)
 	# Super Boots attach directly to _anim_sprite using the sculpted Rocket Sneaker pair
 	# split into left & right 52x38 AtlasTextures — exact same anchor geometry as cosmetic shoes.
 	var _btw := float(_TEX_PWR_BOOTS.get_width())
@@ -541,9 +602,7 @@ func _ready() -> void:
 	_cosmetic_sprites["glasses"] = _make_cosmetic_child(Vector2(0.0, _COS_Y_GLASSES),      3)
 	_cosmetic_sprites["hat"]     = _make_cosmetic_child(Vector2(0.0, _COS_Y_HAT),          4)
 	_festive_hat                 = _make_cosmetic_child(Vector2(0.0, _COS_Y_HAT),          4)
-	if ResourceLoader.exists("res://assets/cosmetics/hat/hat_santa.svg"):
-		_festive_hat.texture = load("res://assets/cosmetics/hat/hat_santa.svg")
-	_festive_hat.visible = NewYearTheme.enabled
+	_festive_hat.visible         = false  # Managed exclusively via inventory equipped["hat"] == "hat_santa"
 
 	_glow_spr = Sprite2D.new()
 	_glow_spr.z_index = -2
@@ -703,8 +762,8 @@ func set_cosmetics(equipped: Dictionary) -> void:
 				if is_instance_valid(_cosmetic_shoes_l): _cosmetic_shoes_l.visible = false; _cosmetic_shoes_l.texture = null
 				if is_instance_valid(_cosmetic_shoes_r): _cosmetic_shoes_r.visible = false; _cosmetic_shoes_r.texture = null
 				continue
-			var spath := "res://assets/cosmetics/shoes/%s.png" % item_id
-			if ResourceLoader.exists(spath):
+			var spath := _resolve_cosmetic_path("shoes", item_id)
+			if spath != "":
 				var stex : Texture2D = load(spath)
 				if stex != null:
 					var tw := float(stex.get_width())
@@ -733,9 +792,9 @@ func set_cosmetics(equipped: Dictionary) -> void:
 				if is_instance_valid(_cosmetic_outfit_back): _cosmetic_outfit_back.visible = false; _cosmetic_outfit_back.texture = null
 				if is_instance_valid(spr_front): spr_front.visible = false; spr_front.texture = null
 				continue
-			var base_path  := "res://assets/cosmetics/outfit/%s.png" % item_id
-			var front_path := "res://assets/cosmetics/outfit/%s_front.png" % item_id
-			if ResourceLoader.exists(front_path) and ResourceLoader.exists(base_path):
+			var base_path  := _resolve_cosmetic_path("outfit", item_id)
+			var front_path := _resolve_cosmetic_path("outfit", item_id, "_front")
+			if front_path != "" and base_path != "":
 				# Layered back cape/cloak behind bunny + front collar/clasp in front
 				if is_instance_valid(_cosmetic_outfit_back):
 					_cosmetic_outfit_back.texture = load(base_path)
@@ -743,7 +802,7 @@ func set_cosmetics(equipped: Dictionary) -> void:
 				if is_instance_valid(spr_front):
 					spr_front.texture = load(front_path)
 					spr_front.visible = true
-			elif ResourceLoader.exists(base_path):
+			elif base_path != "":
 				if is_instance_valid(_cosmetic_outfit_back):
 					_cosmetic_outfit_back.visible = false
 					_cosmetic_outfit_back.texture = null
@@ -761,14 +820,26 @@ func set_cosmetics(equipped: Dictionary) -> void:
 			spr.visible = false
 			spr.texture = null
 			continue
-		var path := "res://assets/cosmetics/%s/%s.png" % [slot, item_id]
-		if ResourceLoader.exists(path):
+		var path := _resolve_cosmetic_path(slot, item_id)
+		if path != "":
 			spr.texture = load(path)
 			spr.visible = true
 		else:
 			spr.texture = null
 			spr.visible = false
 	_sync_cosmetic_anim_pose()
+
+
+func _resolve_cosmetic_path(slot: String, item_id: String, suffix: String = "") -> String:
+	if item_id == "":
+		return ""
+	var png_p := "res://assets/cosmetics/%s/%s%s.png" % [slot, item_id, suffix]
+	if ResourceLoader.exists(png_p):
+		return png_p
+	var svg_p := "res://assets/cosmetics/%s/%s%s.svg" % [slot, item_id, suffix]
+	if ResourceLoader.exists(svg_p):
+		return svg_p
+	return ""
 
 
 func _sync_cosmetic_anim_pose() -> void:
@@ -804,10 +875,7 @@ func _sync_cosmetic_anim_pose() -> void:
 		spr_hat.position = Vector2(0.0, hat_base_y + dy)
 		spr_hat.flip_h = fh
 	if is_instance_valid(_festive_hat):
-		var has_custom_hat : bool = str(_equipped_cosmetics.get("hat", "")) != ""
-		_festive_hat.visible = NewYearTheme.enabled and not has_custom_hat
-		_festive_hat.position = Vector2(0.0, _COS_Y_HAT + dy)
-		_festive_hat.flip_h = fh
+		_festive_hat.visible = false
 
 	# Split boots track exact foot coordinates across stand, walk, ready, jump, hurt
 	if is_instance_valid(_cosmetic_shoes_l) and is_instance_valid(_cosmetic_shoes_r):
@@ -1487,8 +1555,9 @@ func _update_overlays_visual(delta: float) -> void:
 			_anim_sprite.modulate = Color.WHITE
 			_ov_modulate_white = true
 	# OV-01: Use cached bool flags instead of powerup_type string comparison every frame
-	var jet   := is_powered_up and _powerup_is_jetpack
-	var wings := is_powered_up and _powerup_is_wings
+	var flying_sleigh := is_powered_up and (_powerup_is_jetpack or _powerup_is_wings) and NewYearTheme.enabled
+	var jet   := is_powered_up and _powerup_is_jetpack and not flying_sleigh
+	var wings := is_powered_up and _powerup_is_wings and not flying_sleigh
 	if jet != _ov_jet:
 		_ov_jet = jet
 		_overlay_jetpack.visible = jet
@@ -1496,6 +1565,45 @@ func _update_overlays_visual(delta: float) -> void:
 		_ov_wings = wings
 		_overlay_wing_l.visible = wings
 		_overlay_wing_r.visible = wings
+	if flying_sleigh != _ov_sleigh:
+		_ov_sleigh = flying_sleigh
+		if is_instance_valid(_overlay_sleigh): _overlay_sleigh.visible = flying_sleigh
+		if is_instance_valid(_overlay_reindeer_l): _overlay_reindeer_l.visible = flying_sleigh
+		if is_instance_valid(_overlay_reindeer_r): _overlay_reindeer_r.visible = flying_sleigh
+		if is_instance_valid(_overlay_reins_l): _overlay_reins_l.visible = flying_sleigh
+		if is_instance_valid(_overlay_reins_r): _overlay_reins_r.visible = flying_sleigh
+		for sp in _overlay_sleigh_sparkles:
+			if is_instance_valid(sp): sp.visible = flying_sleigh
+	if flying_sleigh:
+		var blink_a := 1.0 if powerup_timer >= 1.5 else (0.55 + 0.45 * (0.5 + 0.5 * sin(_visual_time * 12.0)))
+		var bob_l := sin(_visual_time * 9.0) * 3.8
+		var bob_r := sin(_visual_time * 9.0 + 1.4) * 3.8
+		var tilt_l := -0.14 + sin(_visual_time * 9.0) * 0.08
+		var tilt_r := 0.14 - sin(_visual_time * 9.0 + 1.4) * 0.08
+		var sl_tilt := clampf(velocity.x / 400.0, -0.18, 0.18)
+		if is_instance_valid(_overlay_sleigh):
+			_overlay_sleigh.rotation = sl_tilt
+			_overlay_sleigh.modulate.a = blink_a
+		if is_instance_valid(_overlay_reindeer_l):
+			_overlay_reindeer_l.position = Vector2(-35.0, -38.0 + bob_l)
+			_overlay_reindeer_l.rotation = tilt_l
+			_overlay_reindeer_l.modulate.a = blink_a
+		if is_instance_valid(_overlay_reindeer_r):
+			_overlay_reindeer_r.position = Vector2(35.0, -38.0 + bob_r)
+			_overlay_reindeer_r.rotation = tilt_r
+			_overlay_reindeer_r.modulate.a = blink_a
+		if is_instance_valid(_overlay_reins_l):
+			_overlay_reins_l.set_point_position(1, Vector2(-31.0, -31.0 + bob_l))
+			_overlay_reins_l.modulate.a = blink_a
+		if is_instance_valid(_overlay_reins_r):
+			_overlay_reins_r.set_point_position(1, Vector2(31.0, -31.0 + bob_r))
+			_overlay_reins_r.modulate.a = blink_a
+		for si in _overlay_sleigh_sparkles.size():
+			var sp : Sprite2D = _overlay_sleigh_sparkles[si]
+			if not is_instance_valid(sp): continue
+			var ph := fmod(_visual_time * 2.2 + float(si) * 0.33, 1.0)
+			sp.position = Vector2(-18.0 + float(si) * 18.0 + sin(_visual_time * 5.0 + float(si)) * 4.0, 22.0 + ph * 24.0)
+			sp.modulate = Color(1.0, 0.94, 0.65, (1.0 - ph) * blink_a)
 	if wings and is_instance_valid(_anim_sprite):
 		var fh := _anim_sprite.flip_h
 		if _overlay_wing_l.flip_h != fh:

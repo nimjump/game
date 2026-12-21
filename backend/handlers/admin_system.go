@@ -34,10 +34,12 @@ func (s *Server) handleAdminGetConfig(ctx *fasthttp.RequestCtx) {
 		"streak_reward_max_nim":           s.Store.StreakRewardMaxNIM(),
 		"max_reward_accounts_per_ip":      s.Store.MaxRewardAccountsPerIP(),
 		"score_mismatch_tolerance_percent": s.Store.ScoreMismatchTolerance() * 100.0,
-		"boss_bounty_reward_nim":          s.Store.BossBountyRewardNIM(),
-		"boss_kill_reward_nim":            s.Store.BossKillRewardNIM(),
-		"boss_bounty_default_reward_nim":  game.DefaultBossBountyRewardNIM,
-		"boss_kill_default_reward_nim":    game.DefaultBossKillRewardNIM,
+		"boss_bounty_reward_nim":           s.Store.BossBountyRewardNIM(),
+		"boss_kill_reward_nim":             s.Store.BossKillRewardNIM(),
+		"boss_bounty_default_reward_nim":   game.DefaultBossBountyRewardNIM,
+		"boss_kill_default_reward_nim":     game.DefaultBossKillRewardNIM,
+		"streak_calendar":                  s.Store.GetStreakCalendar(),
+		"default_streak_calendar":          game.DefaultStreakCalendar(),
 	})
 }
 
@@ -67,9 +69,10 @@ func (s *Server) handleAdminSetConfig(ctx *fasthttp.RequestCtx) {
 		// ScoreMismatchTolerancePercent — see AppConfig's doc comment. 0 (exact
 		// match) is valid and is the default, so this is a pointer like the
 		// streak knobs above — must accept an explicit 0, not just >0.
-		ScoreMismatchTolerancePercent *float64 `json:"score_mismatch_tolerance_percent"`
-		BossBountyRewardNIM           *float64 `json:"boss_bounty_reward_nim"`
-		BossKillRewardNIM             *float64 `json:"boss_kill_reward_nim"`
+		ScoreMismatchTolerancePercent *float64                 `json:"score_mismatch_tolerance_percent"`
+		BossBountyRewardNIM           *float64                 `json:"boss_bounty_reward_nim"`
+		BossKillRewardNIM             *float64                 `json:"boss_kill_reward_nim"`
+		StreakCalendar                []game.StreakCalendarDay `json:"streak_calendar"`
 	}
 	if err := json.Unmarshal(ctx.PostBody(), &req); err != nil {
 		writeErr(ctx, 400, "bad_json")
@@ -148,6 +151,34 @@ func (s *Server) handleAdminSetConfig(ctx *fasthttp.RequestCtx) {
 			return
 		}
 		cfg.BossKillRewardNIM = req.BossKillRewardNIM
+	}
+	if req.StreakCalendar != nil {
+		if len(req.StreakCalendar) != 7 {
+			writeErr(ctx, 400, "invalid_streak_calendar")
+			return
+		}
+		sanitized := make([]game.StreakCalendarDay, 7)
+		for i, d := range req.StreakCalendar {
+			if d.Chests < 0 || d.Chests > 100 || d.NIM < 0 || d.NIM > 1_000_000 {
+				writeErr(ctx, 400, "invalid_streak_calendar")
+				return
+			}
+			lbl := strings.TrimSpace(d.Label)
+			if lbl == "" {
+				lbl = game.StreakCalendar[i].Label
+			}
+			if len(lbl) > 24 {
+				lbl = lbl[:24]
+			}
+			sanitized[i] = game.StreakCalendarDay{
+				Day:    i + 1,
+				Chests: d.Chests,
+				NIM:    d.NIM,
+				Label:  lbl,
+				Mega:   d.Mega,
+			}
+		}
+		cfg.StreakCalendar = sanitized
 	}
 	if err := s.Store.SaveAppConfig(cfg); err != nil {
 		writeErr(ctx, 500, "save_error")

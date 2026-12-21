@@ -156,7 +156,7 @@ func (s *Store) GetStreakClaimStatusDetailed(playerID string) (StreakStatusInfo,
 		if curDay <= 0 {
 			curDay = 1
 		}
-		nextReward := StreakCalendarReward(curDay + 1)
+		nextReward := s.StreakCalendarReward(curDay + 1)
 		return StreakStatusInfo{
 			StreakDay:       curDay,
 			CycleDay:        StreakCycleDay(curDay),
@@ -173,8 +173,8 @@ func (s *Store) GetStreakClaimStatusDetailed(playerID string) (StreakStatusInfo,
 	if day <= 0 {
 		day = 1
 	}
-	curReward := StreakCalendarReward(day)
-	nextReward := StreakCalendarReward(day + 1)
+	curReward := s.StreakCalendarReward(day)
+	nextReward := s.StreakCalendarReward(day + 1)
 	return StreakStatusInfo{
 		StreakDay:       day,
 		CycleDay:        StreakCycleDay(day),
@@ -259,7 +259,7 @@ func (s *Store) ClaimStreakReward(playerID, ip string) (StreakClaimResult, error
 	if day <= 0 {
 		day = 1
 	}
-	cal := StreakCalendarReward(day)
+	cal := s.StreakCalendarReward(day)
 	chests := cal.Chests
 	amountNIM := float64(cal.NIM)
 

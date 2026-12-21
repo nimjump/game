@@ -608,9 +608,9 @@ func _refresh_dressup_showcase() -> void:
 		if cid == "":
 			tr.visible = false
 			continue
-		var cpath := "res://assets/cosmetics/%s/%s.png" % [slot, cid]
-		var fpath := "res://assets/cosmetics/outfit/%s_front.png" % cid
-		if slot == "outfit" and ResourceLoader.exists(fpath) and ResourceLoader.exists(cpath):
+		var cpath := _resolve_cosmetic_path(slot, cid)
+		var fpath := _resolve_cosmetic_path("outfit", cid, "_front")
+		if slot == "outfit" and fpath != "" and cpath != "":
 			# Capes / cloaks render back layer behind bunny and collar/clasp in front
 			var b_ctex : Texture2D = load(cpath)
 			var f_ctex : Texture2D = load(fpath)
@@ -631,7 +631,7 @@ func _refresh_dressup_showcase() -> void:
 				worn_names.append(_cosmetic_name_for_id(cid))
 			else:
 				tr.visible = false
-		elif ResourceLoader.exists(cpath):
+		elif cpath != "":
 			var ctex : Texture2D = load(cpath)
 			if ctex != null:
 				var cw := float(ctex.get_width()) * ref_scale
@@ -814,6 +814,18 @@ func _render_active_view() -> void:
 	_fit_panel_height()
 
 
+func _resolve_cosmetic_path(slot: String, cid: String, suffix: String = "") -> String:
+	if cid == "":
+		return ""
+	var png_p := "res://assets/cosmetics/%s/%s%s.png" % [slot, cid, suffix]
+	if ResourceLoader.exists(png_p):
+		return png_p
+	var svg_p := "res://assets/cosmetics/%s/%s%s.svg" % [slot, cid, suffix]
+	if ResourceLoader.exists(svg_p):
+		return svg_p
+	return ""
+
+
 func _resolve_reward_texture(rw: Dictionary) -> Texture2D:
 	var kind := str(rw.get("kind", "cosmetic"))
 	var cid := str(rw.get("id", rw.get("item_id", "")))
@@ -827,8 +839,8 @@ func _resolve_reward_texture(rw: Dictionary) -> Texture2D:
 			return load(p)
 	else:
 		var slot := str(rw.get("slot", "hat"))
-		var p := "res://assets/cosmetics/%s/%s.png" % [slot, cid]
-		if ResourceLoader.exists(p):
+		var p := _resolve_cosmetic_path(slot, cid)
+		if p != "":
 			return load(p)
 	return _TEX_NIM
 
@@ -1412,8 +1424,8 @@ func _build_cosmetic_card(item: Dictionary, slot: String, ref: float) -> Control
 	swatch.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	swatch.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	swatch.texture_filter = Control.TEXTURE_FILTER_LINEAR
-	var icon_path := "res://assets/cosmetics/%s/%s.png" % [slot, item_id]
-	if ResourceLoader.exists(icon_path):
+	var icon_path := _resolve_cosmetic_path(slot, item_id)
+	if icon_path != "":
 		swatch.texture = load(icon_path)
 	if not owned:
 		swatch.modulate = Color(0.38, 0.34, 0.38, 0.85)

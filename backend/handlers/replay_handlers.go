@@ -434,7 +434,7 @@ func (s *Server) handleAdminReplayRetry(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	simFlagged, simReason := game.ParseFlagReason(sess.ClientScore, result.ServerScore, 0.05)
+	simFlagged, simReason := game.ParseFlagReason(sess.ClientScore, result.ServerScore, s.Store.ScoreMismatchTolerance())
 	sess.ServerScore    = result.ServerScore
 	sess.TotalKills     = result.QuestKills
 	sess.TotalPlatforms = result.QuestPlatforms

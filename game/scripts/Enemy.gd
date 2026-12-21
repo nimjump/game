@@ -275,6 +275,7 @@ var _ufo_laser_sprite: Sprite2D = null
 var _ufo_muzzle_sprite: Sprite2D = null
 var _ufo_ground_sprite: Sprite2D = null
 var _ufo_impact_sprite: Sprite2D = null
+var _ufo_preview_beam_lock := false
 
 # ── ALIEN ────────────────────────────────────────────────────────────
 var ALIEN_SPEED      : float = 0.0
@@ -304,6 +305,7 @@ var _alien_impact_sprite: Sprite2D = null
 const _ALIEN_LASER_TEX := preload("res://assets/particles/laser_beam.png")
 const _TEX_LASER_BURST := preload("res://assets/particles/laser_burst.png")
 const _TEX_LASER_GROUND := preload("res://assets/particles/laser_ground.png")
+const _TEX_LASER_GROUND_RING := preload("res://assets/kenney_alien_ufo/PNG/laserGreen3.png")
 const _TEX_SPARK_YELLOW := preload("res://assets/particles/lighting_yellow.png")
 const _TEX_SPARK_BLUE   := preload("res://assets/particles/lighting_blue.png")
 const _TEX_PARTICLE_ORANGE := preload("res://assets/particles/portal_orangeParticle.png")
@@ -336,8 +338,10 @@ const UFO_IMPACT_BURST_VW := 0.050
 # UFO beam eklem ölçüleri (px) — beam'in iki ucu da efektlerin içine gömülür,
 # kesik kenar asla görünmez; beam tam olarak efektlerden çıkıyor gibi durur.
 const UFO_BEAM_TOP_TUCK := 6.0   # üst uç namlu flash'ının içine gömülür
-const UFO_BEAM_SINK := 5.0       # alt uç yer efektinin çekirdeğine gömülür
-const UFO_GROUND_JOINT_Y := 60.0 # ground dokusunda çekirdek noktası (ölçüldü: beyaz 49-75)
+const UFO_BEAM_SINK := 2.5       # alt uç yer efektinin beyaz çekirdeğinde biter (taban çizgisini aşmaz)
+const UFO_GROUND_JOINT_X := 72.2 # laser_ground.png içinde beyaz çekirdek/orta diken X merkezi (genişlik 172)
+const UFO_GROUND_JOINT_Y := 67.0 # laser_ground.png içinde beyaz çekirdek Y merkezi (yükseklik 78, taban ~75)
+const UFO_IMPACT_RING_W_VW := 0.068
 const ALIEN_MUZZLE_SIZE_VW := 0.050
 const ALIEN_IMPACT_SIZE_VW := 0.070
 # Alien beam uçları bu kadar px burst'lerin içine gömülür (sadece görsel);
@@ -2867,8 +2871,12 @@ func _ufo_ai(delta: float) -> void:
 	_ufo_damage_cd = maxf(0.0, _ufo_damage_cd - delta)
 	var muzzle: Vector2 = global_position + Vector2(0.0, _vw * UFO_MUZZLE_DOWN_VW)
 	var beam_end: Vector2 = muzzle + Vector2(0.0, _vh * 0.30)
+	if _ufo_preview_beam_lock:
+		_ufo_firing = true
+		_ufo_beam_timer = 1.0
 	if _ufo_firing:
-		_ufo_beam_timer -= delta
+		if not _ufo_preview_beam_lock:
+			_ufo_beam_timer -= delta
 		if not _is_headless:
 			var beam_top: Vector2 = muzzle - Vector2(0.0, UFO_BEAM_TOP_TUCK)
 			var beam_bot: Vector2 = beam_end + Vector2(0.0, UFO_BEAM_SINK)
@@ -2885,29 +2893,27 @@ func _ufo_ai(delta: float) -> void:
 			_ufo_muzzle_sprite.scale = Vector2(ms, ms)
 			_ufo_muzzle_sprite.visible = true
 			_ufo_muzzle_sprite.rotation += delta * 2.5
-			# Yer impact'i — dokunun çekirdek noktası (UFO_GROUND_JOINT_Y) tam
-			# beam_end'e oturur; taban çizgisi şok dalgası gibi altta kalır,
-			# beam alt ucu çekirdeğin içinde gömülüdür.
+			# Yer impact'i — laser_ground.png çekirdeği asimetrik (X=72.2/172, Y=67/78);
+			# X ve Y çekirdek ofsetleri beam_end'e tam merkezlenir.
 			_ufo_ground_sprite = _ensure_laser_child(_ufo_ground_sprite, _TEX_LASER_GROUND, 7)
 			var gs: float = (_vw * UFO_GROUND_W_VW) / 172.0
-			var pulse: float = 1.0 + 0.06 * sin(float(Time.get_ticks_msec()) * 0.02)
+			var pulse: float = 1.0 + 0.05 * sin(float(Time.get_ticks_msec()) * 0.018)
 			_ufo_ground_sprite.scale = Vector2(gs, gs) * pulse
-			_ufo_ground_sprite.global_position = beam_end - Vector2(0.0, (UFO_GROUND_JOINT_Y - 39.0) * gs * pulse)
+			_ufo_ground_sprite.global_position = beam_end + Vector2((86.0 - UFO_GROUND_JOINT_X) * gs * pulse, -(UFO_GROUND_JOINT_Y - 39.0) * gs * pulse)
 			_ufo_ground_sprite.visible = true
-			# Eklem flaşı — beam ile yer efektinin birleşimini maskeler; beam
-			# tam olarak buradan çıkıyor gibi görünür.
-			_ufo_impact_sprite = _ensure_laser_child(_ufo_impact_sprite, _TEX_LASER_BURST, 8)
-			_ufo_impact_sprite.global_position = beam_end
-			var js: float = (_vw * UFO_IMPACT_BURST_VW) / 188.0
-			_ufo_impact_sprite.scale = Vector2(js, js)
+			# Zemin şok halkası — simetrik Kenney laserGreen3 taban halkası, taşan yıldız ucu yok.
+			_ufo_impact_sprite = _ensure_laser_child(_ufo_impact_sprite, _TEX_LASER_GROUND_RING, 8)
+			_ufo_impact_sprite.global_position = beam_end + Vector2(0.0, 2.5)
+			var rsx: float = (_vw * UFO_IMPACT_RING_W_VW) / 93.0 * (1.0 + 0.06 * sin(float(Time.get_ticks_msec()) * 0.02))
+			_ufo_impact_sprite.scale = Vector2(rsx, rsx * 0.85)
 			_ufo_impact_sprite.visible = true
-			_ufo_impact_sprite.rotation -= delta * 3.0
+			_ufo_impact_sprite.rotation = 0.0
 			# Hafif titreme — beam canlı dursun (sadece görsel, oyunu etkilemez).
 			var flick: float = 0.92 + 0.08 * sin(float(Time.get_ticks_msec()) * 0.025)
 			_ufo_laser_sprite.modulate = Color(1, 1, 1, flick)
 			_ufo_muzzle_sprite.modulate = Color(1, 1, 1, 0.9 + 0.1 * sin(float(Time.get_ticks_msec()) * 0.03))
-			_ufo_impact_sprite.modulate = Color(1, 1, 1, 0.85 + 0.15 * sin(float(Time.get_ticks_msec()) * 0.035))
-		if _ufo_beam_timer <= 0.0:
+			_ufo_impact_sprite.modulate = Color(1, 1, 1, 0.85 + 0.15 * sin(float(Time.get_ticks_msec()) * 0.03))
+		if _ufo_beam_timer <= 0.0 and not _ufo_preview_beam_lock:
 			_ufo_firing = false
 			_hide_ufo_laser()
 			return

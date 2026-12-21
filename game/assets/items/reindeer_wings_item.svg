@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="112" viewBox="0 0 128 112">
+  <!-- Winter Frost Reindeer Diamond Badge (Kenney powerup_wings shape harmonic) -->
+  <rect x="24" y="16" width="80" height="80" rx="18" transform="rotate(45 64 56)"
+        fill="#2ea3e6" stroke="#145687" stroke-width="5"/>
+  <rect x="30" y="22" width="68" height="68" rx="14" transform="rotate(45 64 56)"
+        fill="none" stroke="#9ce0ff" stroke-width="2.6" stroke-opacity="0.72"/>
+
+  <!-- White wings flanking reindeer crest -->
+  <path d="M 48 56 C 30 42, 22 48, 30 60 C 26 67, 36 72, 48 64 Z"
+        fill="#ffffff" stroke="#145687" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M 80 56 C 98 42, 106 48, 98 60 C 102 67, 92 72, 80 64 Z"
+        fill="#ffffff" stroke="#145687" stroke-width="3" stroke-linejoin="round"/>
+
+  <!-- Cute Reindeer Head + Antlers + Red Nose -->
+  <path d="M 55 38 C 48 29, 43 27, 40 23 M 50 32 L 51 24 M 73 38 C 80 29, 85 27, 88 23 M 78 32 L 77 24"
+        fill="none" stroke="#fde4b4" stroke-width="4" stroke-linecap="round"/>
+  <ellipse cx="64" cy="54" rx="16" ry="15" fill="#b86b35" stroke="#3d1e0a" stroke-width="3.8"/>
+  <ellipse cx="64" cy="60" rx="11" ry="8" fill="#f7dfc0"/>
+  <circle cx="57" cy="49" r="2.7" fill="#231209"/>
+  <circle cx="71" cy="49" r="2.7" fill="#231209"/>
+  <circle cx="64" cy="60" r="5.5" fill="#ff2b38" stroke="#59080f" stroke-width="2.6"/>
+  <circle cx="62.2" cy="58.4" r="1.6" fill="#ffafb4"/>
+</svg>

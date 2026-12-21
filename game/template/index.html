@@ -1488,7 +1488,8 @@
     // Placeholder — setup/build.py substitutes the api_base from
     // setup/urls.ini here, the same value apply_urls.py writes into
     // ApiConfig.gd's PROD_BASE. Nothing to keep in sync by hand.
-    return '__API_BASE__'.replace(/\/+$/, '');
+    var _tmpl = '__API_BASE__';
+    return _tmpl.indexOf('__API_') === 0 ? '' : _tmpl.replace(/\/+$/, '');
   })();
   var _BACKEND = _API_BASE + '/backend/client-log';
 

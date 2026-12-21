@@ -309,6 +309,8 @@ export interface PlayerProfile {
   cooldown_end: number;
   streak: PlayerStreak;
   cosmetics: PlayerCosmetics;
+  chests?: number;
+  nim_balance?: number;
   ips: PlayerIPEntry[];
   stats: {
     best_score: number;
@@ -497,6 +499,8 @@ export interface RegisteredPlayer {
   daily_cap: DailyCapStats;
   total_nim_received: number; // lifetime, all "sent" rewards
   streak: number; // consecutive days including today (0 if streak is dead)
+  chests?: number;
+  nim_balance?: number;
 }
 
 export interface PlayersListResponse {
@@ -541,6 +545,14 @@ export async function fetchStreaks(limit = 50, offset = 0): Promise<StreaksRespo
 
 // ── App config: leaderboard toggles, update lock ────────────────────────────
 
+export interface StreakCalendarDay {
+  day: number;
+  chests: number;
+  nim: number;
+  label: string;
+  mega: boolean;
+}
+
 export interface AppConfig {
   daily_leaderboard_enabled: boolean;
   weekly_leaderboard_enabled: boolean;
@@ -556,6 +568,8 @@ export interface AppConfig {
   streak_reward_base_nim?: number;
   streak_reward_extra_per_day_nim?: number;
   streak_reward_max_nim?: number;
+  streak_calendar?: StreakCalendarDay[];
+  default_streak_calendar?: StreakCalendarDay[];
   // IP anti-multi-accounting guard — max distinct accounts per IP per day
   // that can claim ANY reward (streak, quest, in-game coin). See
   // backend/game/ip_reward_guard.go.
@@ -591,6 +605,7 @@ export async function saveAppConfig(patch: Partial<{
   streak_reward_base_nim: number;
   streak_reward_extra_per_day_nim: number;
   streak_reward_max_nim: number;
+  streak_calendar: StreakCalendarDay[];
   max_reward_accounts_per_ip: number;
   vs_fee_percent: number;
   score_mismatch_tolerance_percent: number;

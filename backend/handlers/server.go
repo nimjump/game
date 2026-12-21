@@ -226,8 +226,6 @@ func (s *Server) Register(r *router.Router) {
 	r.POST("/backend/quests/claim", rl(s.handleQuestClaim))
 	r.GET("/backend/streak/status", rl(s.handleStreakStatus))
 	r.POST("/backend/streak/claim", rl(s.handleStreakClaim))
-	r.GET("/backend/league/status", rl(s.handleLeagueStatus))
-	r.POST("/backend/league/claim", rl(s.handleLeagueClaim))
 	r.GET("/backend/rewards/history", rl(s.handleRewardHistory))
 	r.POST("/backend/client-log", rl(s.handleClientLog))
 
@@ -625,19 +623,11 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 		parsedPlayerSeed = gameSeed ^ 3735928559
 	}
 
-	initialCoins := req.NIMCollected
-	if initialCoins < 0 {
-		initialCoins = 0
-	}
-	if maxInitialCoins := (req.Score / 15) + 10; initialCoins > maxInitialCoins {
-		initialCoins = maxInitialCoins
-	}
-
-	// ── Save session to DB (seed claimed here) ───────────────────────────────
+	// Never trust client-submitted coin, chest, boss, or score figures before replay verification.
+	initialCoins := 0
 	initialState := models.StateCompleted
 	if flagged {
 		initialState = models.StateFlagged
-		initialCoins = 0
 	}
 	sess := &models.Session{
 		SessionID:      req.Session,
@@ -679,7 +669,7 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 				return
 			}
 			clientIP := realClientIP(ctx)
-			go func(sessionID, playerID string, clientScore int, log64 string, seed int64, charIdx int, gyroActive bool, playerSeed int64, ticks int, bossesDef, chestsFound int, clientCkpt json.RawMessage, clientIP string) {
+			go func(sessionID, playerID string, clientScore int, log64 string, seed int64, charIdx int, gyroActive bool, playerSeed int64, ticks int, clientCkpt json.RawMessage, clientIP string) {
 				defer releaseReplaySlot(playerID)
 				log.Printf("[REPLAY_SIM] queued session=%s seed=%d b64=%d ticks=%d", sessionID[:min8(sessionID)], seed, len(log64), ticks)
 				result := game.SimulateReplayWithRetry(sessionID, log64, seed, charIdx, gyroActive, playerSeed, ticks)
@@ -708,17 +698,37 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 					stored.Flagged = true
 					stored.Reason = simReason
 					stored.State = models.StateFlagged
+					div := game.LogCheckpointDivergence(sessionID, clientCkpt, result)
+					extra := map[string]any{
+						"client_score": clientScore,
+						"server_score": result.ServerScore,
+						"ticks":        ticks,
+						"trigger":      "handleSubmit_async",
+					}
+					if div != nil {
+						extra["ckpt_divergence"] = div
+					}
+					game.ArchiveFailedReplay(
+						game.ArchiveFailedReplayDefaultDir(),
+						sessionID,
+						strconv.FormatInt(seed, 10),
+						charIdx,
+						strconv.FormatInt(playerSeed, 10),
+						log64,
+						"score_mismatch",
+						simReason,
+						extra,
+					)
 				} else {
 					stored.State = models.StateCompleted
 				}
 				_ = s.Store.Save(stored)
 
 				if !simFlagged && playerID != "" {
-					s.Store.UpdateWeeklyBestScore(playerID, result.ServerScore)
-					clampedBosses, clampedChests := ClampReplayVerifiedRewards(result.ServerScore, ticks, bossesDef, chestsFound)
-					if result.QuestBossesDefeated == 0 && clampedBosses > 0 {
-						result.QuestBossesDefeated = clampedBosses
-					}
+					// Strictly trust only server replay verified counters; never credit client-reported counters.
+					clampedBosses, clampedChests := ClampReplayVerifiedRewards(result.ServerScore, ticks, result.QuestBossesDefeated, result.QuestChestsFound)
+					result.QuestBossesDefeated = clampedBosses
+					result.QuestChestsFound = clampedChests
 					if result.QuestHasResult {
 						if quests, qerr := s.Store.GetOrCreatePlayerQuests(playerID); qerr == nil {
 							s.Store.UpdateQuestProgressFromReplay(playerID, result, quests)
@@ -739,22 +749,22 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 							}
 						}
 					}
-					if result.QuestBossesDefeated > 0 {
+					if clampedBosses > 0 {
 						bossKillRate := s.Store.BossKillRewardNIM()
-						bossTotalNIM := float64(result.QuestBossesDefeated) * bossKillRate
+						bossTotalNIM := float64(clampedBosses) * bossKillRate
 						if bossTotalNIM > 0 {
 							if balAdd := int(math.Round(bossTotalNIM)); balAdd > 0 {
 								_, _ = s.Store.AddNIMBalance(playerID, balAdd)
 							}
 							if s.Store.IsNimiqPayPlayer(playerID) {
 								if okIP, ierr := s.Store.CheckAndRecordIPRewardEligibility(clientIP, playerID); ierr == nil && okIP {
-									_, _ = s.Store.QueueReward(playerID, bossTotalNIM, fmt.Sprintf("boss_kill:count=%d", result.QuestBossesDefeated))
+									_, _ = s.Store.QueueReward(playerID, bossTotalNIM, fmt.Sprintf("boss_kill:count=%d", clampedBosses))
 								}
 							}
 						}
 					}
 				}
-			}(req.Session, authedPlayer, req.Score, replayLog, gameSeed, req.Char, req.GyroActive, parsedPlayerSeed, req.Ticks, req.BossesDefeated, req.ChestsFound, req.Ckpt, clientIP)
+			}(req.Session, authedPlayer, req.Score, replayLog, gameSeed, req.Char, req.GyroActive, parsedPlayerSeed, req.Ticks, req.Ckpt, clientIP)
 		}
 
 		writeJSON(ctx, 200, map[string]any{
@@ -769,109 +779,33 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// Synchronous server-bounded verification when no headless Godot binary is present
-	bosses := req.BossesDefeated
-	if bosses < 0 {
-		bosses = 0
-	}
-	if maxBosses := req.Ticks / 300; bosses > maxBosses {
-		bosses = maxBosses
-	}
-	if bosses > 10 {
-		bosses = 10
-	}
-
-	chestsFound := req.ChestsFound
-	if chestsFound < 0 {
-		chestsFound = 0
-	}
-	if chestsFound > 5 {
-		chestsFound = 5
-	}
-
-	maxPlausibleScore := 250 + int(float64(req.Ticks)*1.25) + bosses*400
-	serverScore := req.Score
-	if serverScore < 0 {
-		serverScore = 0
-	}
-	if serverScore > maxPlausibleScore {
-		serverScore = maxPlausibleScore
-		if !flagged {
-			flagged = true
-			reason = "score_exceeds_tick_ceiling"
-		}
-	}
-
-	nimCollected := req.NIMCollected
-	if nimCollected < 0 {
-		nimCollected = 0
-	}
-	maxCoins := (serverScore / 15) + 10
-	if nimCollected > maxCoins {
-		nimCollected = maxCoins
-	}
-
+	// Fail-closed: if the headless Godot replay verifier is unavailable, never trust
+	// client-claimed score, coins, bosses, or chests. Mark replay_failed and grant 0 rewards
+	// so admins can inspect/retry once the verifier binary is online.
+	sess.ServerScore = 0
+	sess.CoinsCollected = 0
 	if flagged {
-		serverScore = 0
-		nimCollected = 0
-		sess.ServerScore = 0
-		sess.CoinsCollected = 0
 		sess.Flagged = true
 		sess.Reason = reason
 		sess.State = models.StateFlagged
 	} else {
-		sess.ServerScore = serverScore
-		sess.CoinsCollected = nimCollected
-		sess.Flagged = false
-		sess.Reason = reason
-		sess.State = models.StateCompleted
+		sess.State = models.StateReplayFailed
+		sess.ReplayError = "replay_verifier_unavailable"
 	}
 	_ = s.Store.Save(sess)
-
-	chestsEarned := 0
-	if !flagged {
-		s.Store.UpdateWeeklyBestScore(authedPlayer, serverScore)
-
-		simRes := &game.GodotReplayResult{
-			ServerScore:         serverScore,
-			Ticks:               req.Ticks,
-			QuestCoins:          nimCollected,
-			QuestNoCoins:        nimCollected == 0,
-			QuestHighestY:       serverScore,
-			QuestBossesDefeated: bosses,
-			QuestHasResult:      true,
-		}
-		if quests, qerr := s.Store.GetOrCreatePlayerQuests(authedPlayer); qerr == nil {
-			s.Store.UpdateQuestProgressFromReplay(authedPlayer, simRes, quests)
-		}
-
-		chestsEarned = chestsFound
-		if serverScore >= 350 || bosses > 0 {
-			chestsEarned++
-		}
-		if chestsEarned > 0 {
-			_, _ = s.Store.AddChests(authedPlayer, chestsEarned)
-		}
-		if nimCollected > 0 {
-			_, _ = s.Store.AddNIMBalance(authedPlayer, nimCollected)
-		}
-		if bosses > 0 {
-			bossKillRate := s.Store.BossKillRewardNIM()
-			if balAdd := int(math.Round(float64(bosses) * bossKillRate)); balAdd > 0 {
-				_, _ = s.Store.AddNIMBalance(authedPlayer, balAdd)
-			}
-		}
-	}
+	log.Printf("[SUBMIT] fail-closed replay_verifier_unavailable session=%s player=%s client_score=%d",
+		sid8, authedPlayer[:min8(authedPlayer)], req.Score)
 
 	prof := s.BuildClientProfile(authedPlayer)
 	chestsTotal, _ := prof["chests"].(int)
 	writeJSON(ctx, 200, map[string]any{
 		"ok":            true,
-		"server_score":  serverScore,
+		"server_score":  0,
 		"client_score":  req.Score,
 		"flagged":       flagged,
 		"reason":        reason,
-		"chests_earned": chestsEarned,
+		"replay_error":  sess.ReplayError,
+		"chests_earned": 0,
 		"chests_total":  chestsTotal,
 		"profile":       prof,
 	})
@@ -888,11 +822,11 @@ func (s *Server) handleLeaderboardPrizes(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, 200, cfg)
 }
 
-// ClampReplayVerifiedRewards bounds client-reported boss defeats and chest pickups
+// ClampReplayVerifiedRewards bounds server-replay-verified boss defeats and chest pickups
 // against server-verified replay score and tick duration.
-func ClampReplayVerifiedRewards(serverScore, ticks, clientBosses, clientChests int) (bosses, chests int) {
-	if serverScore >= 800 && clientBosses > 0 && ticks >= 300 {
-		bosses = clientBosses
+func ClampReplayVerifiedRewards(serverScore, ticks, replayBosses, replayChests int) (bosses, chests int) {
+	if serverScore >= 800 && replayBosses > 0 && ticks >= 300 {
+		bosses = replayBosses
 		if maxB := ticks / 300; bosses > maxB {
 			bosses = maxB
 		}
@@ -900,8 +834,8 @@ func ClampReplayVerifiedRewards(serverScore, ticks, clientBosses, clientChests i
 			bosses = 10
 		}
 	}
-	if serverScore >= 400 && clientChests > 0 {
-		chests = clientChests
+	if serverScore >= 400 && replayChests > 0 {
+		chests = replayChests
 		if maxC := serverScore / 400; chests > maxC {
 			chests = maxC
 		}

@@ -79,6 +79,8 @@ export default function PlayerDetailModal({ playerID, onClose }: { playerID: str
           <>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
               <StatPill label="Total NIM received" value={nim(profile.total_nim_received)} color="#4caf50" />
+              <StatPill label="Chests" value={profile.chests ?? 0} color="#fbbf24" />
+              <StatPill label="In-game NIM" value={profile.nim_balance ?? 0} color="#38bdf8" />
               <StatPill label="Streak (days)" value={profile.streak?.count ?? 0} color="#e0a030" />
               <StatPill label="Best score" value={profile.stats.best_score} color="#4caf50" />
               <StatPill label="Games" value={profile.stats.total_games} color="#6366f1" />

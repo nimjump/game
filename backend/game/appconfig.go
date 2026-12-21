@@ -133,6 +133,10 @@ type AppConfig struct {
 	// in a verified run. Pointer so 0 is an explicit valid choice ("no NIM drop
 	// on boss kill"). nil → env BOSS_KILL_REWARD_NIM → 5.0 default.
 	BossKillRewardNIM *float64 `json:"boss_kill_reward_nim,omitempty"`
+
+	// StreakCalendar — admin-editable 7-day daily login reward calendar
+	// (chests + in-game NIM + day label + mega highlight).
+	StreakCalendar []StreakCalendarDay `json:"streak_calendar,omitempty"`
 }
 
 const (
@@ -304,7 +308,47 @@ func cloneAppConfig(cfg AppConfig) AppConfig {
 	out.ScoreMismatchTolerancePercent = cloneFloatPtr(cfg.ScoreMismatchTolerancePercent)
 	out.BossBountyRewardNIM = cloneFloatPtr(cfg.BossBountyRewardNIM)
 	out.BossKillRewardNIM = cloneFloatPtr(cfg.BossKillRewardNIM)
+	if len(cfg.StreakCalendar) > 0 {
+		out.StreakCalendar = append([]StreakCalendarDay(nil), cfg.StreakCalendar...)
+	}
 	return out
+}
+
+// DefaultStreakCalendar returns a fresh copy of the shipped 7-day reward schedule.
+func DefaultStreakCalendar() []StreakCalendarDay {
+	return append([]StreakCalendarDay(nil), StreakCalendar...)
+}
+
+// GetStreakCalendar returns the active 7-day daily login reward schedule
+// (admin-configured override when valid 7 entries exist, otherwise default).
+func (s *Store) GetStreakCalendar() []StreakCalendarDay {
+	cfg := s.GetAppConfig()
+	if len(cfg.StreakCalendar) != 7 {
+		return DefaultStreakCalendar()
+	}
+	out := make([]StreakCalendarDay, 7)
+	for i := 0; i < 7; i++ {
+		d := cfg.StreakCalendar[i]
+		d.Day = i + 1
+		if d.Chests < 0 {
+			d.Chests = 0
+		}
+		if d.NIM < 0 {
+			d.NIM = 0
+		}
+		if d.Label == "" {
+			d.Label = StreakCalendar[i].Label
+		}
+		out[i] = d
+	}
+	return out
+}
+
+// StreakCalendarReward returns the effective reward entry for the given streak day.
+func (s *Store) StreakCalendarReward(day int) StreakCalendarDay {
+	cal := s.GetStreakCalendar()
+	idx := StreakCycleDay(day) - 1
+	return cal[idx]
 }
 
 func (s *Store) GetAppConfig() AppConfig {

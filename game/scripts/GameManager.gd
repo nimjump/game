@@ -566,30 +566,58 @@ func _load_all_textures() -> void:
 	_item_frames[Item.ItemType.NIMIQ]         = [_t(it + "nimiq_hexagon_item.png")]
 	_item_frames[Item.ItemType.CARROT]        = [_t(it + "carrot.png")]
 	_item_frames[Item.ItemType.GOLDEN_CARROT] = [_t(it + "carrot_gold.png")]
-	_item_frames[Item.ItemType.JETPACK]       = [_t(it + "jetpack_item.png")]
-	_item_frames[Item.ItemType.WINGS]         = [_t(it + "powerup_wings.png")]
 	_item_frames[Item.ItemType.BUBBLE]        = [_t(it + "powerup_bubble.png")]
 	_item_frames[Item.ItemType.MAGNET]        = [_t(it + "powerup_magnet.png")]
 	_item_frames[Item.ItemType.SUPER_BOOTS]   = [_t(it + "powerup_boots.png")]
 	_item_frames[Item.ItemType.STAR]          = [_t(it + "powerup_star.png")]
 	_item_frames[Item.ItemType.CHEST]         = [_t(it + "treasure_chest.png")]
-	_item_frames[Item.ItemType.MYSTERY_BOX] = [
-		_t(it + "powerup_jetpack.png"),
-		_t(it + "powerup_wings.png"),
-		_t(it + "powerup_bubble.png"),
-		_t(it + "debuff_earthquake.png"),
-		_t(it + "debuff_drunk.png"),
-		_t(it + "debuff_mirror.png"),
-	]
+	refresh_holiday_items()
 
-	_lucky_textures = [
-		_t(it + "powerup_jetpack.png"),
+
+func refresh_holiday_items() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var it := "res://assets/items/"
+	var fly_a : Texture2D = _t(it + ("reindeer_sleigh_item.svg" if NewYearTheme.enabled else "jetpack_item.png"))
+	var fly_b : Texture2D = _t(it + ("reindeer_wings_item.svg"  if NewYearTheme.enabled else "powerup_wings.png"))
+	var hud_a : Texture2D = _t(it + ("reindeer_sleigh_item.svg" if NewYearTheme.enabled else "powerup_jetpack.png"))
+	_item_frames[Item.ItemType.JETPACK] = [fly_a]
+	_item_frames[Item.ItemType.WINGS]   = [fly_b]
+	_item_frames[Item.ItemType.MYSTERY_BOX] = [
+		hud_a,
+		fly_b,
+		_t(it + "powerup_bubble.png"),
+		_t(it + "debuff_earthquake.png"),
 		_t(it + "debuff_drunk.png"),
-		_t(it + "powerup_wings.png"),
+		_t(it + "debuff_mirror.png"),
+	]
+	_lucky_textures = [
+		hud_a,
+		_t(it + "debuff_drunk.png"),
+		fly_b,
 		_t(it + "debuff_earthquake.png"),
 		_t(it + "powerup_bubble.png"),
 		_t(it + "debuff_mirror.png"),
 	]
+	for entry in _interactables:
+		if not (entry is Dictionary): continue
+		var area = entry.get("area")
+		if not is_instance_valid(area) or not (area is Item): continue
+		var item := area as Item
+		if item.item_type == Item.ItemType.JETPACK or item.item_type == Item.ItemType.WINGS:
+			if is_instance_valid(item._anim):
+				var tex : Texture2D = fly_a if item.item_type == Item.ItemType.JETPACK else fly_b
+				if tex != null:
+					var sf := SpriteFrames.new()
+					sf.add_animation("idle")
+					sf.set_animation_loop("idle", true)
+					sf.set_animation_speed("idle", 6.0)
+					sf.add_frame("idle", tex)
+					item._anim.sprite_frames = sf
+					item._anim.play("idle")
+					var md := maxf(float(tex.get_width()), float(tex.get_height()))
+					if md > 0.0:
+						item._anim.scale = Vector2((VW * 0.053) / md, (VW * 0.053) / md)
 
 
 # ───────────────────────────────────────────────────────────────────
@@ -846,6 +874,8 @@ func _consume_tick_input() -> int:
 					"nohit_max":       _quest_noHit_max,
 					"kills_no_dmg":    _quest_kills_no_dmg,
 					"highest_y":       highest_y,
+					"chests_found":    _quest_chests_found,
+					"bosses_defeated": _quest_bosses_defeated,
 				}))
 			for child in get_children().duplicate():
 				if child == player or child == camera or child == _boss_manager: continue
@@ -2486,6 +2516,8 @@ func _on_player_died() -> void:
 				"nohit_max":       _quest_noHit_max,
 				"kills_no_dmg":    _quest_kills_no_dmg,
 				"highest_y":       highest_y,
+				"chests_found":    _quest_chests_found,
+				"bosses_defeated": _quest_bosses_defeated,
 			}))
 		for child in get_children().duplicate():
 			if child == player or child == camera or child == _boss_manager: continue

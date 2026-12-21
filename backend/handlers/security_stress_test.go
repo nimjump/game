@@ -314,15 +314,15 @@ func TestReviveReplayStrictlyDisabled(t *testing.T) {
 		t.Fatalf("injected 0x07 revive marker got %d %+v, want 403 unauthorized_revive_replay", code, out)
 	}
 
-	// 2. Clean replay without revive marker -> 200 OK
+	// 2. Clean replay without revive marker -> 200 OK, fail-closed until headless replay verifier runs
 	rawClean := []byte{0x01 | (40 << 2), 0x01 | (40 << 2)}
 	if code, out := postSubmit(sid1, sd1, exp1, sig1, rawClean, 80, 12014); code != 200 || out["ok"] != true {
 		t.Fatalf("clean replay submit got %d %+v, want 200", code, out)
 	}
 
 	saved, gerr := store.Get(sid1)
-	if gerr != nil || saved == nil || saved.CoinsCollected != 12 {
-		t.Fatalf("expected saved session CoinsCollected=12, got %+v err=%v", saved, gerr)
+	if gerr != nil || saved == nil || saved.CoinsCollected != 0 || saved.State != models.StateReplayFailed {
+		t.Fatalf("expected fail-closed session CoinsCollected=0 state=replay_failed when verifier absent, got %+v err=%v", saved, gerr)
 	}
 }
 

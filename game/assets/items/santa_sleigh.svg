@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="110" viewBox="0 0 180 110">
+  <defs>
+    <linearGradient id="sleighRed" x1="0.1" y1="0.0" x2="0.9" y2="1.0">
+      <stop offset="0%" stop-color="#f23b44"/>
+      <stop offset="55%" stop-color="#d81b28"/>
+      <stop offset="100%" stop-color="#9e0e19"/>
+    </linearGradient>
+    <linearGradient id="sleighTrim" x1="0.0" y1="0.0" x2="1.0" y2="0.0">
+      <stop offset="0%" stop-color="#ffe26a"/>
+      <stop offset="50%" stop-color="#f7b728"/>
+      <stop offset="100%" stop-color="#d9890b"/>
+    </linearGradient>
+    <linearGradient id="bagGreen" x1="0.2" y1="0.0" x2="0.8" y2="1.0">
+      <stop offset="0%" stop-color="#2ac769"/>
+      <stop offset="100%" stop-color="#147c3e"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Toy gift sack tucked cleanly behind passenger seat -->
+  <path d="M 38 42 C 26 26, 30 10, 48 11 C 62 12, 70 25, 68 44 Z"
+        fill="url(#bagGreen)" stroke="#0d4a23" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M 41 16 Q 48 19 55 16" fill="none" stroke="#ffcf4a" stroke-width="3.4" stroke-linecap="round"/>
+  <!-- Mini wrapped gift peeking out -->
+  <rect x="48" y="4" width="16" height="14" rx="2.5" fill="#f7b728" stroke="#5c3b12" stroke-width="2.6"/>
+  <line x1="56" y1="4" x2="56" y2="18" stroke="#e0242e" stroke-width="3"/>
+
+  <!-- Runner struts connecting sleigh belly to golden blades -->
+  <path d="M 52 72 L 48 92 M 122 72 L 128 92" stroke="#b9770e" stroke-width="6.5" stroke-linecap="round"/>
+  <path d="M 52 72 L 48 92 M 122 72 L 128 92" stroke="#ffda5c" stroke-width="2.5" stroke-linecap="round"/>
+
+  <!-- Sweeping golden Kenney sleigh runner -->
+  <path d="M 22 92 L 146 92 C 164 92, 173 79, 169 68 C 167 62, 159 62, 157 68 C 155 75, 148 83, 138 83 L 26 83 C 19 83, 16 92, 22 92 Z"
+        fill="url(#sleighTrim)" stroke="#5c3b12" stroke-width="4.2" stroke-linejoin="round"/>
+
+  <!-- Plush red sleigh hull with lower-profile center cradle so hero sits inside cleanly -->
+  <path d="M 26 36
+           C 22 24, 34 18, 42 27
+           C 49 35, 52 49, 64 51
+           L 114 51
+           C 127 51, 136 42, 144 34
+           C 151 28, 160 33, 156 42
+           C 151 56, 138 75, 118 76
+           L 52 76
+           C 35 76, 30 53, 26 36 Z"
+        fill="url(#sleighRed)" stroke="#4a0b12" stroke-width="4.6" stroke-linejoin="round"/>
+
+  <!-- Cel shading along lower hull -->
+  <path d="M 46 66 L 122 66 C 131 66, 140 59, 144 52 C 139 67, 128 74, 116 74 L 54 74 C 46 74, 41 70, 46 66 Z"
+        fill="#7f0b14" fill-opacity="0.45"/>
+
+  <!-- Glossy gold top rim & side scroll trim -->
+  <path d="M 33 28 C 44 35, 50 51, 64 51 L 114 51 C 127 51, 136 42, 148 34"
+        fill="none" stroke="url(#sleighTrim)" stroke-width="6" stroke-linecap="round"/>
+  <path d="M 52 60 Q 90 66 126 58" fill="none" stroke="#ffdf6e" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.88"/>
+  <!-- Festive holly badge on side -->
+  <circle cx="90" cy="63" r="4.8" fill="#1fa855" stroke="#0d4a23" stroke-width="2"/>
+  <circle cx="90" cy="63" r="2.2" fill="#ffe15a"/>
+</svg>

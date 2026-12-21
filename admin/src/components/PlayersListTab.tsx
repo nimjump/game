@@ -44,7 +44,7 @@ export default function PlayersListTab() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [sortBy, setSortBy] = useState<"registered" | "last_seen" | "sessions" | "nim">("registered");
+  const [sortBy, setSortBy] = useState<"registered" | "last_seen" | "sessions" | "nim" | "chests">("registered");
 
   // ── Player detail modal ──────────────────────────────────────────────
   const [detailFor, setDetailFor] = useState<string | null>(null); // player_id
@@ -104,6 +104,7 @@ export default function PlayersListTab() {
       if (sortBy === "last_seen") return (b.last_seen ?? 0) - (a.last_seen ?? 0);
       if (sortBy === "sessions") return (b.session_count ?? 0) - (a.session_count ?? 0);
       if (sortBy === "nim") return (b.total_nim_received ?? 0) - (a.total_nim_received ?? 0);
+      if (sortBy === "chests") return (b.chests ?? 0) - (a.chests ?? 0);
       return 0;
     });
 
@@ -142,13 +143,14 @@ export default function PlayersListTab() {
         />
         <select
           value={sortBy}
-          onChange={(e) => setSortBy(e.target.value as "registered" | "last_seen" | "sessions" | "nim")}
+          onChange={(e) => setSortBy(e.target.value as "registered" | "last_seen" | "sessions" | "nim" | "chests")}
           style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid #334155", background: "#0f172a", color: "#e2e8f0", fontSize: 14 }}
         >
           <option value="registered">Sort: Newest registered</option>
           <option value="last_seen">Sort: Last seen</option>
           <option value="sessions">Sort: Most sessions</option>
           <option value="nim">Sort: Most NIM received</option>
+          <option value="chests">Sort: Most chests</option>
         </select>
         <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#64748b", marginLeft: "auto" }}>
           <span>{total === 0 ? "0 players" : `${offset + 1}–${Math.min(offset + players.length, total)} of ${total}`}</span>
@@ -193,6 +195,7 @@ export default function PlayersListTab() {
                   <th style={th}>Sessions</th>
                   <th style={th}>Daily Quests</th>
                   <th style={th}>Rank (D/W)</th>
+                  <th style={th}>Chests</th>
                   <th style={th}>Streak</th>
                   <th style={th}>Daily Cap</th>
                   <th style={th}>Total NIM</th>
@@ -257,6 +260,11 @@ function PlayerRow({ player, even, onClick }: { player: RegisteredPlayer; even: 
         <span style={{ color: "#475569" }}> / </span>
         <span style={{ color: player.weekly_rank ? "#e2e8f0" : "#475569" }}>
           {player.weekly_rank ? `#${player.weekly_rank}` : "—"}
+        </span>
+      </td>
+      <td style={{ ...td, fontSize: 13 }} title={`In-game NIM balance: ${player.nim_balance ?? 0}`}>
+        <span style={{ color: (player.chests ?? 0) > 0 ? "#fbbf24" : "#64748b", fontWeight: 700 }}>
+          {player.chests ?? 0}
         </span>
       </td>
       <td style={{ ...td, fontSize: 13 }}>
@@ -373,6 +381,8 @@ function PlayerDetailModal({
             {/* Stats */}
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
               <StatPill label="Total NIM received" value={Number(nim(profile.total_nim_received))} color="#4caf50" />
+              <StatPill label="Chests" value={profile.chests ?? 0} color="#fbbf24" />
+              <StatPill label="In-game NIM" value={profile.nim_balance ?? 0} color="#38bdf8" />
               <StatPill label="Streak (days)" value={profile.streak?.count ?? 0} color="#e0a030" />
               <StatPill label="Best score" value={profile.stats.best_score} color="#4caf50" />
               <StatPill label="Games" value={profile.stats.total_games} color="#6366f1" />

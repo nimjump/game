@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="112" viewBox="0 0 128 112">
+  <!-- Collectible icon: Santa's red sleigh + front prancing reindeer badge -->
+  <ellipse cx="64" cy="56" rx="54" ry="48" fill="#fff3d6" fill-opacity="0.22"/>
+  <!-- Golden harness line -->
+  <path d="M 52 60 Q 70 64 85 52" fill="none" stroke="#ffd84d" stroke-width="3.6" stroke-linecap="round"/>
+
+  <!-- Mini sleigh -->
+  <path d="M 14 82 L 64 82 C 71 82, 74 75, 72 70" fill="none" stroke="#5c3b12" stroke-width="7.2" stroke-linecap="round"/>
+  <path d="M 14 82 L 64 82 C 71 82, 74 75, 72 70" fill="none" stroke="#f7b728" stroke-width="3.8" stroke-linecap="round"/>
+  <path d="M 24 72 L 22 82 M 52 72 L 54 82" stroke="#5c3b12" stroke-width="4.2"/>
+  <path d="M 14 48 C 12 40, 22 39, 26 46 L 34 56 L 56 56 L 64 46 C 69 42, 74 47, 70 55 C 66 64, 59 73, 49 73 L 24 73 C 16 73, 15 58, 14 48 Z"
+        fill="#e3222d" stroke="#4a0b12" stroke-width="4.2" stroke-linejoin="round"/>
+  <path d="M 20 45 Q 42 58 64 48" fill="none" stroke="#ffd84d" stroke-width="4.2" stroke-linecap="round"/>
+  <!-- Tiny Santa cap inside sleigh -->
+  <path d="M 32 54 C 34 38, 46 34, 54 44 Z" fill="#f23b44" stroke="#4a0b12" stroke-width="3"/>
+  <ellipse cx="42" cy="54" rx="12" ry="4" fill="#ffffff" stroke="#4a3026" stroke-width="2.5"/>
+
+  <!-- Mini prancing reindeer -->
+  <path d="M 94 29 C 90 21, 85 18, 82 15 M 102 29 C 106 21, 111 18, 114 15"
+        fill="none" stroke="#f2d39c" stroke-width="3.4" stroke-linecap="round"/>
+  <ellipse cx="88" cy="58" rx="15" ry="11" fill="#b86b35" stroke="#3d1e0a" stroke-width="3.8"/>
+  <path d="M 78 66 L 71 78 M 99 66 L 108 77" stroke="#3d1e0a" stroke-width="4.5" stroke-linecap="round"/>
+  <circle cx="99" cy="41" r="11" fill="#b86b35" stroke="#3d1e0a" stroke-width="3.8"/>
+  <circle cx="101" cy="39" r="2.2" fill="#231209"/>
+  <circle cx="111" cy="42" r="4.8" fill="#ff2b38" stroke="#59080f" stroke-width="2.5"/>
+  <!-- Snow sparkles -->
+  <circle cx="24" cy="24" r="3.2" fill="#ffffff"/>
+  <circle cx="116" cy="64" r="2.8" fill="#ffffff"/>
+  <circle cx="62" cy="22" r="3.6" fill="#ffe47a"/>
+</svg>

@@ -1739,9 +1739,11 @@ func _fire_player_shot() -> void:
 	var spr : Sprite2D = null
 	if _visual and not (_gm and _gm._is_seeking):
 		spr = Sprite2D.new()
-		spr.texture = _tex("res://assets/bosses/player_shot.png")
+		spr.texture = _tex("res://assets/bosses/player_carrot_shot.svg")
+		if spr.texture == null:
+			spr.texture = _tex("res://assets/bosses/player_shot.png")
 		if spr.texture and spr.texture.get_width() > 0:
-			var sc := 26.0 / float(spr.texture.get_width())
+			var sc := 28.0 / float(spr.texture.get_width())
 			spr.scale = Vector2(sc, sc)
 		spr.global_position = spawn_pos
 		spr.z_index = 62
@@ -1752,7 +1754,7 @@ func _fire_player_shot() -> void:
 		"vy": -PLAYER_SHOT_SPEED,
 		"life": 1.25,
 	})
-	_spawn_particle(spawn_pos + Vector2(0.0, 8.0), Vector2(0.0, 40.0), "res://assets/particles/portal_yellowParticle.png", 14.0, Color(1.0, 0.96, 0.65, 0.8), 0.16)
+	_spawn_particle(spawn_pos + Vector2(0.0, 10.0), Vector2(0.0, 45.0), "res://assets/particles/portal_orangeParticle.png", 14.0, Color(1.0, 0.72, 0.25, 0.85), 0.16)
 
 
 func _tick_player_shots(delta: float) -> void:
@@ -1986,7 +1988,7 @@ func _pick_next_attack() -> void:
 	var cfg : Dictionary = BOSS_CONFIGS[_boss_id]
 	var atk_names : Array = cfg["attacks"]
 	var nm : String = str(atk_names[_atk_index]) if _atk_index < atk_names.size() else "ATTACK!"
-	_set_atk_callout("%s  •  TAP TO SHOOT!" % nm, cfg["accent"])
+	_set_atk_callout("%s  •  TAP TO FIRE CARROTS!" % nm, cfg["accent"])
 
 
 func _finish_attack(cooldown: float = 0.98) -> void:
@@ -1998,7 +2000,7 @@ func _finish_attack(cooldown: float = 0.98) -> void:
 	_wind_force_x = 0.0
 	_boss_contact_danger = false
 	_atk_cooldown = cooldown * (0.84 if _boss_hp <= 7 else 1.0)
-	_set_atk_callout("TAP SCREEN TO SHOOT!", Color(0.42, 0.28, 0.14))
+	_set_atk_callout("TAP SCREEN TO FIRE CARROTS!", Color(0.42, 0.28, 0.14))
 
 
 func _tick_boss_ai(delta: float) -> void:

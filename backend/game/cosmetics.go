@@ -44,9 +44,12 @@ var HeroCatalog = []models.HeroItem{
 	{Idx: 4, CharIdx: 4, ID: "bunny5", Name: "Rosie", Desc: "Light + Bouncy", Description: "Light + Bouncy", Rarity: "legendary"},
 }
 
+const SantaHatID = "hat_santa"
+
 // CosmeticCatalog — matches exact shipped files under godot-game/assets/cosmetics/.
 var CosmeticCatalog = []models.CosmeticItem{
 	// Hats
+	{ID: SantaHatID, Name: "Santa Hat", Slot: "hat", Rarity: "common", PriceNIM: 0},
 	{ID: "hat_aviator", Name: "Aviator Cap", Slot: "hat", Rarity: "common", PriceNIM: 5},
 	{ID: "hat_viking", Name: "Viking Helm", Slot: "hat", Rarity: "rare", PriceNIM: 8},
 	{ID: "hat_halo", Name: "Angel Halo", Slot: "hat", Rarity: "epic", PriceNIM: 15},
@@ -206,6 +209,9 @@ func normalizeInventory(inv *models.PlayerInventory, pc models.PlayerCosmetics) 
 			inv.Equipped[slot] = id
 		}
 	}
+	if !containsStr(inv.OwnedCosmetics, SantaHatID) {
+		inv.OwnedCosmetics = append([]string{SantaHatID}, inv.OwnedCosmetics...)
+	}
 	// Purge any unknown/removed cosmetic IDs cleanly
 	for slot, id := range inv.Equipped {
 		if id == "" || cosmeticByID(id) == nil {
@@ -215,13 +221,45 @@ func normalizeInventory(inv *models.PlayerInventory, pc models.PlayerCosmetics) 
 	inv.Initialized = true
 }
 
+func newDefaultInventory() models.PlayerInventory {
+	return models.PlayerInventory{
+		UnlockedChars:  []int{0},
+		SelectedChar:   0,
+		OwnedCosmetics: []string{SantaHatID},
+		Shards:         map[string]int{},
+		Equipped:       map[string]string{"hat": SantaHatID},
+		Chests:         1,
+		NIMBalance:     0,
+		Initialized:    true,
+	}
+}
+
+// ReadInventorySnapshot returns a read-only view of playerID's inventory without writing to DB.
+func (s *Store) ReadInventorySnapshot(playerID string) models.PlayerInventory {
+	if playerID == "" {
+		return models.PlayerInventory{
+			UnlockedChars:  []int{0},
+			OwnedCosmetics: []string{SantaHatID},
+			Shards:         map[string]int{},
+			Equipped:       map[string]string{},
+		}
+	}
+	inv, found := s.readInventoryUnlocked(playerID)
+	pc := s.GetCosmetics(playerID)
+	if !found || !inv.Initialized {
+		inv = newDefaultInventory()
+	}
+	normalizeInventory(&inv, pc)
+	return inv
+}
+
 // GetOrInitInventory — returns player's full progression inventory, initializing
-// Cocoa (0) + 1 welcome treasure chest on first visit.
+// Cocoa (0), free Santa Hat, + 1 welcome treasure chest on first visit.
 func (s *Store) GetOrInitInventory(playerID string) (models.PlayerInventory, error) {
 	if playerID == "" {
 		return models.PlayerInventory{
 			UnlockedChars:  []int{0},
-			OwnedCosmetics: []string{},
+			OwnedCosmetics: []string{SantaHatID},
 			Shards:         map[string]int{},
 			Equipped:       map[string]string{},
 		}, fmt.Errorf("missing_player_id")
@@ -233,16 +271,7 @@ func (s *Store) GetOrInitInventory(playerID string) (models.PlayerInventory, err
 	inv, found := s.readInventoryUnlocked(playerID)
 	pc := s.GetCosmetics(playerID)
 	if !found || !inv.Initialized {
-		inv = models.PlayerInventory{
-			UnlockedChars:  []int{0},
-			SelectedChar:   0,
-			OwnedCosmetics: []string{},
-			Shards:         map[string]int{},
-			Equipped:       map[string]string{},
-			Chests:         1,
-			NIMBalance:     0,
-			Initialized:    true,
-		}
+		inv = newDefaultInventory()
 		normalizeInventory(&inv, pc)
 		if err := s.saveInventoryUnlocked(playerID, inv); err != nil {
 			return inv, err
@@ -265,7 +294,7 @@ func (s *Store) AddChests(playerID string, delta int) (models.PlayerInventory, e
 	inv, found := s.readInventoryUnlocked(playerID)
 	pc := s.GetCosmetics(playerID)
 	if !found || !inv.Initialized {
-		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+		inv = newDefaultInventory()
 	}
 	normalizeInventory(&inv, pc)
 	inv.Chests += delta
@@ -287,7 +316,7 @@ func (s *Store) AddNIMBalance(playerID string, delta int) (models.PlayerInventor
 	inv, found := s.readInventoryUnlocked(playerID)
 	pc := s.GetCosmetics(playerID)
 	if !found || !inv.Initialized {
-		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+		inv = newDefaultInventory()
 	}
 	normalizeInventory(&inv, pc)
 	inv.NIMBalance += delta
@@ -312,7 +341,7 @@ func (s *Store) SpendCoinsAndAddChest(playerID string, coinCost int, chests int)
 	inv, found := s.readInventoryUnlocked(playerID)
 	pc := s.GetCosmetics(playerID)
 	if !found || !inv.Initialized {
-		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+		inv = newDefaultInventory()
 	}
 	normalizeInventory(&inv, pc)
 	if inv.NIMBalance < coinCost {
@@ -347,7 +376,7 @@ func (s *Store) OpenChest(playerID string) (models.ChestOpenReward, models.Playe
 	inv, found := s.readInventoryUnlocked(playerID)
 	pc := s.GetCosmetics(playerID)
 	if !found || !inv.Initialized {
-		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+		inv = newDefaultInventory()
 	}
 	normalizeInventory(&inv, pc)
 
@@ -376,6 +405,9 @@ func (s *Store) OpenChest(playerID string) (models.ChestOpenReward, models.Playe
 	}
 	for i := range CosmeticCatalog {
 		c := &CosmeticCatalog[i]
+		if c.ID == SantaHatID {
+			continue
+		}
 		if !containsStr(inv.OwnedCosmetics, c.ID) {
 			w := rarityWeight[c.Rarity]
 			if w <= 0 {
@@ -389,8 +421,14 @@ func (s *Store) OpenChest(playerID string) (models.ChestOpenReward, models.Playe
 
 	var reward models.ChestOpenReward
 	if len(lockedPool) == 0 {
-		// Everything already unlocked — pick a showcase cosmetic & give 10 NIM refund
-		c := &CosmeticCatalog[cryptoRandInt(len(CosmeticCatalog))]
+		// Everything already unlocked — pick a non-free showcase cosmetic & give 10 NIM refund
+		var dupChoices []*models.CosmeticItem
+		for i := range CosmeticCatalog {
+			if CosmeticCatalog[i].ID != SantaHatID {
+				dupChoices = append(dupChoices, &CosmeticCatalog[i])
+			}
+		}
+		c := dupChoices[cryptoRandInt(len(dupChoices))]
 		inv.NIMBalance += 10
 		reward = models.ChestOpenReward{
 			Kind:        "cosmetic",
@@ -505,7 +543,7 @@ func (s *Store) SelectCharacter(playerID string, charIdx int) (models.PlayerInve
 	inv, found := s.readInventoryUnlocked(playerID)
 	pc := s.GetCosmetics(playerID)
 	if !found || !inv.Initialized {
-		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+		inv = newDefaultInventory()
 	}
 	normalizeInventory(&inv, pc)
 
@@ -676,7 +714,7 @@ func (s *Store) EquipCosmetic(playerID, slot, itemID string) (models.PlayerCosme
 	inv, found := s.readInventoryUnlocked(playerID)
 	pc := s.GetCosmetics(playerID)
 	if !found || !inv.Initialized {
-		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+		inv = newDefaultInventory()
 	}
 	normalizeInventory(&inv, pc)
 

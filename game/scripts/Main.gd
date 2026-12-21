@@ -15,6 +15,8 @@ var BACKEND_URL : String = ApiConfig.base_url()
 
 var _started    := false
 var _lobby_reseed_in_progress := false  # guards _maybe_refresh_lobby_seed() against overlapping calls
+var _festive_preview_active   := false
+var _festive_preview_ufo      : Node = null
 
 # ── Server update-lock status (polled) ──────────────────────────────
 # When the admin panel activates the Game Update Lock, the server flips
@@ -203,6 +205,8 @@ var _last_hud_speed_tmax  : int    = 0
 # MN-05: preloaded powerup textures (avoids runtime load() inside update_powerup_hud)
 const _TEX_POWERUP_JETPACK  := preload("res://assets/items/powerup_jetpack.png")
 const _TEX_POWERUP_WINGS    := preload("res://assets/items/powerup_wings.png")
+const _TEX_POWERUP_SLEIGH_NY := preload("res://assets/items/reindeer_sleigh_item.svg")
+const _TEX_POWERUP_WINGS_NY  := preload("res://assets/items/reindeer_wings_item.svg")
 const _TEX_POWERUP_BUBBLE   := preload("res://assets/items/powerup_bubble.png")
 const _TEX_POWERUP_MAGNET   := preload("res://assets/items/hud_powerup_magnet.png")
 const _TEX_POWERUP_BOOTS    := preload("res://assets/items/hud_powerup_boots.png")
@@ -507,7 +511,7 @@ func _reposition_start_buttons() -> void:
 # ── Mobile control mode ────────────────────────────────────────────
 # "tap"  = tap left/right half of screen
 # "gyro" = tilt device to control
-var _control_mode       : String  = "gyro"  # primary mobile mode: gyro (desktop auto-falls back gracefully)
+var _control_mode       : String  = "tap"  # default control mode: tap left/right half of screen
 # Crisp gyro threshold: 4.5° / sensitivity (at 1.5 sens -> ~3.0° trigger, ~1.7° release)
 # Combined with complementary rotationRate + gravity atan2 fusion so hand jitter is
 # rejected while deliberate tilts trigger with near-zero latency.
@@ -896,10 +900,72 @@ func _ready() -> void:
 	# the button-triggered path covers the real use case without the risk.
 	# Web replay mode: ?replay=SESSION_ID in URL → fetch and auto-start replay
 	if OS.has_feature("web"):
+		var preview_flag : String = str(JavaScriptBridge.eval(
+			"(function(){ var m = location.search.match(/[?&]festive_preview=([^&]+)/); return m ? m[1] : ''; })()", true))
+		if preview_flag == "1" or preview_flag == "true":
+			_festive_preview_active = true
+			_ny_theme_enabled = true
+			_apply_new_year_theme()
+			call_deferred("_enter_festive_preview_mode")
+			return
 		var session_id : String = str(JavaScriptBridge.eval(
 			"(function(){ var m = location.search.match(/[?&]replay=([^&]+)/); return m ? decodeURIComponent(m[1]) : ''; })()", true))
 		if session_id != "" and session_id != "null":
 			_web_fetch_and_start_replay(session_id)
+
+
+func _enter_festive_preview_mode() -> void:
+	if not _festive_preview_active:
+		return
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_ny_theme_enabled = true
+	_apply_new_year_theme()
+	if is_instance_valid(_ui_layer):
+		_ui_layer.visible = false
+	if is_instance_valid(_onboarding_layer):
+		_onboarding_layer.visible = false
+	if is_instance_valid(_hud):
+		_hud.visible = true
+	if is_instance_valid(_gm):
+		if _gm.has_method("set_gameplay_paused"):
+			_gm.call("set_gameplay_paused", true)
+		if _gm.has_method("refresh_holiday_items"):
+			_gm.call("refresh_holiday_items")
+		var cam_y : float = float(_cam.position.y) if is_instance_valid(_cam) else GameConstants.VH * 0.65
+		if is_instance_valid(_player):
+			_player.position = Vector2(GameConstants.VW * 0.34, cam_y - 35.0)
+			_player.velocity = Vector2.ZERO
+			_player.set("_initialized", true)
+			_player.set("is_dead", false)
+			if _player.has_method("set_cosmetics"):
+				_player.call("set_cosmetics", {"hat": "hat_santa"})
+			if _player.has_method("activate_powerup"):
+				_player.call("activate_powerup", "jetpack")
+				_player.set("powerup_timer", 999.0)
+			if _player.has_method("_update_overlays_visual"):
+				_player.call("_update_overlays_visual", 0.016)
+		var ef_raw = _gm.get("_enemy_frames")
+		var enemy_script = _gm.get("_enemy_script")
+		if ef_raw is Dictionary and ef_raw.has(Enemy.EnemyType.UFO) and enemy_script != null:
+			var ufo = enemy_script.new()
+			_gm.add_child(ufo)
+			ufo.global_position = Vector2(GameConstants.VW * 0.74, cam_y - 110.0)
+			ufo.set("_player_ref", _player)
+			ufo.set("_gm_ref", _gm)
+			ufo.setup(Enemy.EnemyType.UFO, ef_raw[Enemy.EnemyType.UFO], 0.5)
+			if ufo.has_method("_stop_patrol"):
+				ufo.call("_stop_patrol")
+			if ufo.has_method("_stop_vertical_bob"):
+				ufo.call("_stop_vertical_bob")
+			ufo.global_position = Vector2(GameConstants.VW * 0.74, cam_y - 110.0)
+			ufo.set("_ufo_preview_beam_lock", true)
+			ufo.set("_ufo_firing", true)
+			ufo.set("_ufo_beam_timer", 1.0)
+			if ufo.has_method("_ufo_ai"):
+				ufo.call("_ufo_ai", 0.016)
+			_festive_preview_ufo = ufo
+		update_powerup_hud(true, "jetpack", 8.0, 10.0, false, 0.0, 1.0)
 
 
 func _web_fetch_and_start_replay(session_id: String) -> void:
@@ -1029,12 +1095,15 @@ func _currency_label() -> String:
 
 func _apply_new_year_theme() -> void:
 	NewYearTheme.enabled = _ny_theme_enabled
+	_last_hud_main_type = "__refresh__"
 	if is_instance_valid(_ny_backdrop):
 		_ny_backdrop.visible = _ny_theme_enabled
 	if is_instance_valid(_ny_snow):
 		_ny_snow.visible = _ny_theme_enabled
 	if is_instance_valid(_ny_garland):
 		_ny_garland.visible = _ny_theme_enabled
+	if is_instance_valid(_gm) and _gm.has_method("refresh_holiday_items"):
+		_gm.call("refresh_holiday_items")
 	if is_instance_valid(_player) and _player.has_method("_sync_cosmetic_anim_pose"):
 		_player.call("_sync_cosmetic_anim_pose")
 
@@ -1232,7 +1301,9 @@ func _run_server_replay(args: PackedStringArray) -> void:
 				"combo_max":      int(gm_node.get("_quest_combo_max")),
 				"nohit_max":      int(gm_node.get("_quest_noHit_max")),
 				"kills_no_dmg":   int(gm_node.get("_quest_kills_no_dmg")),
-				"highest_y":      int(gm_node.get("_quest_highest_y"))
+				"highest_y":      int(gm_node.get("highest_y")) if gm_node.get("highest_y") != null else 0,
+				"chests_found":   int(gm_node.get("_quest_chests_found")),
+				"bosses_defeated": int(gm_node.get("_quest_bosses_defeated"))
 			}))
 			print("[SERVER_REPLAY] fast-sim done score=%d ticks=%d kills=%d plat=%d" % [server_score, ticks, gm_kills, gm_platforms])
 			_write_replay_result(out_path, server_score, ticks, "", gm_node)
@@ -1449,6 +1520,8 @@ func _write_replay_result(path: String, score: int, ticks: int, error: String, g
 		"nohit_max":      0,
 		"kills_no_dmg":   0,
 		"highest_y":      0,
+		"chests_found":   0,
+		"bosses_defeated": 0,
 	}
 	if is_instance_valid(gm):
 		out["kills"]          = int(gm.get("_quest_kills"))
@@ -1468,7 +1541,9 @@ func _write_replay_result(path: String, score: int, ticks: int, error: String, g
 		out["combo_max"]      = int(gm.get("_quest_combo_max"))
 		out["nohit_max"]      = int(gm.get("_quest_noHit_max"))
 		out["kills_no_dmg"]    = int(gm.get("_quest_kills_no_dmg"))
-		out["highest_y"]       = int(gm.get("_quest_highest_y"))
+		out["highest_y"]       = int(gm.get("highest_y")) if gm.get("highest_y") != null else 0
+		out["chests_found"]    = int(gm.get("_quest_chests_found"))
+		out["bosses_defeated"] = int(gm.get("_quest_bosses_defeated"))
 		out["quest_has_result"] = true
 		# Diagnostic checkpoint log (see GameManager.gd _ckpt_log) — same
 		# format the client sends in its own submit payload, so the backend
@@ -1541,7 +1616,7 @@ func _sync_panels() -> void:
 ## flow and the post-reload/PLAY AGAIN restore flow) for why this lives in
 ## its own function instead of inline in _on_auth_success().
 func _maybe_refresh_lobby_seed() -> void:
-	if not is_instance_valid(_gm) or _started or _lobby_reseed_in_progress:
+	if _festive_preview_active or not is_instance_valid(_gm) or _started or _lobby_reseed_in_progress:
 		return
 	var sid : String = str(_gm.get("session_id")) if _gm.get("session_id") != null else ""
 	# BUG FIX: this used to check _session_player_id == "" to detect "the
@@ -2496,6 +2571,15 @@ func _process(_delta: float) -> void:
 	# If calibration screen is open, update the angle label
 	if is_instance_valid(_calib_layer):
 		_calib_tick()
+	if _festive_preview_active:
+		if is_instance_valid(_ui_layer):
+			_ui_layer.visible = false
+		if is_instance_valid(_onboarding_layer):
+			_onboarding_layer.visible = false
+		if is_instance_valid(_festive_preview_ufo) and _festive_preview_ufo.has_method("_ufo_ai"):
+			_festive_preview_ufo.call("_ufo_ai", _delta)
+		if is_instance_valid(_player) and _player.has_method("_update_overlays_visual"):
+			_player.call("_update_overlays_visual", _delta)
 
 
 ## Native mobile (Android/iOS) touch tracking
@@ -3904,8 +3988,8 @@ func update_powerup_hud(
 	if main_active:
 		var tex : Texture2D = null
 		match main_type:
-			"jetpack": tex = _TEX_POWERUP_JETPACK
-			"wings":   tex = _TEX_POWERUP_WINGS
+			"jetpack": tex = _TEX_POWERUP_SLEIGH_NY if NewYearTheme.enabled else _TEX_POWERUP_JETPACK
+			"wings":   tex = _TEX_POWERUP_WINGS_NY  if NewYearTheme.enabled else _TEX_POWERUP_WINGS
 		_powerup_slots.append(_make_powerup_slot(tex, main_tmax, main_timer))
 
 	if shield_active:
@@ -5362,7 +5446,7 @@ func _build_settings_popup() -> void:
 	ny_row.add_child(ny_toggle)
 
 	var ny_desc := Label.new()
-	ny_desc.text = "Cozy winter backdrop, snow platforms, snowfall & Santa hat"
+	ny_desc.text = "Cozy winter backdrop, snow platforms, snowfall & Santa reindeer sleigh"
 	ny_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	UITheme.apply_label(ny_desc, S_MID, int(_p(0.022)))
 	ny_vb.add_child(ny_desc)

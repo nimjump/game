@@ -2,7 +2,7 @@
 import { useEffect, useState, useCallback } from "react";
 import {
   fetchStreaks, fetchAppConfig, saveAppConfig,
-  type StreakPlayerRow, type AppConfig,
+  type StreakPlayerRow, type AppConfig, type StreakCalendarDay,
 } from "@/lib/api";
 import NimiqAvatar from "@/components/NimiqAvatar";
 import PlayerDetailModal from "@/components/PlayerDetailModal";
@@ -22,6 +22,16 @@ const DEFAULT_BASE = 0.2;
 const DEFAULT_EXTRA = 0.5;
 const DEFAULT_MAX = 10.0;
 const DEFAULT_MAX_ACCOUNTS = 2;
+
+const DEFAULT_CALENDAR: StreakCalendarDay[] = [
+  { day: 1, chests: 1, nim: 10, label: "Day 1", mega: false },
+  { day: 2, chests: 1, nim: 15, label: "Day 2", mega: false },
+  { day: 3, chests: 1, nim: 25, label: "Day 3", mega: false },
+  { day: 4, chests: 2, nim: 30, label: "Day 4", mega: false },
+  { day: 5, chests: 2, nim: 45, label: "Day 5", mega: false },
+  { day: 6, chests: 2, nim: 60, label: "Day 6", mega: false },
+  { day: 7, chests: 4, nim: 150, label: "MEGA 7", mega: true },
+];
 
 const PAGE_SIZE = 50;
 
@@ -67,6 +77,9 @@ export default function StreakTab() {
   const [cfgLoading, setCfgLoading] = useState(true);
   const [cfgError, setCfgError] = useState("");
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [calendarDraft, setCalendarDraft] = useState<StreakCalendarDay[]>(DEFAULT_CALENDAR);
+  const [calSaving, setCalSaving] = useState(false);
+  const [calStatus, setCalStatus] = useState("");
 
   function syncCfgInputs(c: AppConfig) {
     setCfg(c);
@@ -74,6 +87,15 @@ export default function StreakTab() {
     setExtraInput(String(c.streak_reward_extra_per_day_nim ?? DEFAULT_EXTRA));
     setMaxInput(String(c.streak_reward_max_nim ?? DEFAULT_MAX));
     setMaxAccountsInput(String(c.max_reward_accounts_per_ip ?? DEFAULT_MAX_ACCOUNTS));
+    if (Array.isArray(c.streak_calendar) && c.streak_calendar.length === 7) {
+      setCalendarDraft(c.streak_calendar.map((d, i) => ({
+        day: i + 1,
+        chests: Number(d.chests ?? 0),
+        nim: Number(d.nim ?? 0),
+        label: String(d.label || `Day ${i + 1}`),
+        mega: Boolean(d.mega),
+      })));
+    }
   }
 
   const loadCfg = useCallback(async () => {
@@ -120,6 +142,37 @@ export default function StreakTab() {
     try { syncCfgInputs(await saveAppConfig({ max_reward_accounts_per_ip: n })); }
     catch (e) { alert("Error: " + String(e)); }
     finally { setSavingKey(null); }
+  }
+
+  function updateCalDay(idx: number, patch: Partial<StreakCalendarDay>) {
+    setCalendarDraft((prev) =>
+      prev.map((row, i) => (i === idx ? { ...row, ...patch, day: idx + 1 } : row))
+    );
+    setCalStatus("");
+  }
+
+  async function saveCalendar(daysToSave: StreakCalendarDay[]) {
+    for (const d of daysToSave) {
+      if (!Number.isInteger(d.chests) || d.chests < 0 || d.chests > 100) {
+        setCalStatus(`Day ${d.day}: chests must be 0–100.`);
+        return;
+      }
+      if (!Number.isInteger(d.nim) || d.nim < 0 || d.nim > 1_000_000) {
+        setCalStatus(`Day ${d.day}: NIM must be 0–1,000,000.`);
+        return;
+      }
+    }
+    setCalSaving(true);
+    setCalStatus("");
+    try {
+      const updated = await saveAppConfig({ streak_calendar: daysToSave });
+      syncCfgInputs(updated);
+      setCalStatus("Saved 7-day calendar.");
+    } catch (e) {
+      setCalStatus("Save error: " + String(e instanceof Error ? e.message : e));
+    } finally {
+      setCalSaving(false);
+    }
   }
 
   // Live preview of the formula with whatever's currently typed in — lets
@@ -224,6 +277,106 @@ export default function StreakTab() {
             )}
           </div>
         )}
+      </div>
+
+      {/* ── Daily Login Rewards Calendar (7-day chest + NIM cycle) ── */}
+      <div className="card" style={{ padding: 16 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
+          <div style={{ fontWeight: 600, fontSize: 13 }}>Daily Login Rewards Calendar (7-Day Chest + In-Game NIM)</div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button
+              className="btn"
+              disabled={calSaving || cfgLoading}
+              onClick={() => {
+                const defs = cfg?.default_streak_calendar?.length === 7 ? cfg.default_streak_calendar : DEFAULT_CALENDAR;
+                const copy = defs.map((d, i) => ({ ...d, day: i + 1 }));
+                setCalendarDraft(copy);
+                saveCalendar(copy);
+              }}
+              style={{ fontSize: 12, padding: "4px 10px" }}
+            >
+              Reset Defaults
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={calSaving || cfgLoading}
+              onClick={() => saveCalendar(calendarDraft)}
+              style={{ fontSize: 12, padding: "4px 12px" }}
+            >
+              {calSaving ? "Saving…" : "Save Calendar"}
+            </button>
+          </div>
+        </div>
+        <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 12, lineHeight: 1.5 }}>
+          Controls the 7-day cycle chest &amp; in-game NIM rewards shown in the Daily Login Rewards popup and credited on claim.
+        </div>
+        {calStatus && (
+          <div style={{ fontSize: 12, marginBottom: 10, color: calStatus.startsWith("Saved") ? "#4caf50" : "var(--red)" }}>
+            {calStatus}
+          </div>
+        )}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
+          {calendarDraft.map((d, idx) => (
+            <div
+              key={d.day}
+              style={{
+                border: `1px solid ${d.mega ? "#ca8a04" : "var(--border)"}`,
+                background: d.mega ? "rgba(234, 179, 8, 0.08)" : "rgba(15, 23, 42, 0.55)",
+                borderRadius: 8,
+                padding: 10,
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, fontWeight: 700 }}>
+                <span>Day {d.day}</span>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 400, color: "#fbbf24", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={d.mega}
+                    onChange={(e) => updateCalDay(idx, { mega: e.target.checked })}
+                  />
+                  Mega
+                </label>
+              </div>
+              <label style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                Label
+                <input
+                  type="text"
+                  maxLength={24}
+                  value={d.label}
+                  onChange={(e) => updateCalDay(idx, { label: e.target.value })}
+                  style={{ width: "100%", marginTop: 2, padding: "4px 6px", fontSize: 12 }}
+                />
+              </label>
+              <label style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                Chests
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={d.chests}
+                  onChange={(e) => updateCalDay(idx, { chests: Math.max(0, Math.min(100, parseInt(e.target.value || "0", 10) || 0)) })}
+                  style={{ width: "100%", marginTop: 2, padding: "4px 6px", fontSize: 12 }}
+                />
+              </label>
+              <label style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                NIM
+                <input
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  step={1}
+                  value={d.nim}
+                  onChange={(e) => updateCalDay(idx, { nim: Math.max(0, Math.min(1000000, parseInt(e.target.value || "0", 10) || 0)) })}
+                  style={{ width: "100%", marginTop: 2, padding: "4px 6px", fontSize: 12 }}
+                />
+              </label>
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* ── Per-player breakdown ── */}

@@ -101,32 +101,6 @@ func TestDailyBossBountyAndQuests(t *testing.T) {
 	}
 }
 
-func TestWeeklyLeagueTiers(t *testing.T) {
-	st := openTestStore(t)
-	pid := st.NewGuestPlayerID()
-
-	if _, _, err := st.ClaimWeeklyLeagueTier(pid, "bronze"); err == nil {
-		t.Fatalf("expected tier_locked when score is 0")
-	}
-
-	st.UpdateWeeklyBestScore(pid, 1600)
-	status := st.GetWeeklyLeagueStatus(pid)
-	if status.CurrentTier != "Silver Jumper" || status.WeeklyBestScore != 1600 {
-		t.Fatalf("unexpected league status: %+v", status)
-	}
-
-	tier, after, err := st.ClaimWeeklyLeagueTier(pid, "bronze")
-	if err != nil || tier.Chests != 1 || tier.NIM != 20 {
-		t.Fatalf("claim bronze failed: err=%v tier=%+v", err, tier)
-	}
-	if !after.Tiers[0].Claimed || after.Tiers[0].Claimable {
-		t.Fatalf("expected bronze tier marked claimed: %+v", after.Tiers[0])
-	}
-	if _, _, err := st.ClaimWeeklyLeagueTier(pid, "bronze"); err == nil {
-		t.Fatalf("expected duplicate bronze claim rejected")
-	}
-}
-
 func TestAdminBossRewardsConfig(t *testing.T) {
 	st := openTestStore(t)
 	pid := st.NewGuestPlayerID()

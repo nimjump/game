@@ -45,6 +45,7 @@ type GodotReplayResult struct {
 	QuestKillsNoDmg     int  `json:"kills_no_dmg"` // kills while no damage taken
 	QuestHighestY       int  `json:"highest_y"`    // max altitude (game units)
 	QuestBossesDefeated int  `json:"bosses_defeated"`
+	QuestChestsFound    int  `json:"chests_found"`
 	QuestHasResult      bool `json:"quest_has_result"` // true if [QUEST_RESULT] line was parsed
 
 	// Checkpoints — diagnostic-only checkpoint log the headless server wrote
@@ -706,37 +707,41 @@ func parseQuestResult(stdout string, result *GodotReplayResult) {
 			NoCoins       bool `json:"no_coins"`
 			EnemyTypes    int  `json:"enemy_types"`
 			ComboMax      int  `json:"combo_max"`
-			NoHitMax      int  `json:"nohit_max"`
-			KillsNoDmg    int  `json:"kills_no_dmg"`
-			HighestY      int  `json:"highest_y"`
+			NoHitMax       int  `json:"nohit_max"`
+			KillsNoDmg     int  `json:"kills_no_dmg"`
+			HighestY       int  `json:"highest_y"`
+			BossesDefeated int  `json:"bosses_defeated"`
+			ChestsFound    int  `json:"chests_found"`
 		}
 		if err := json.Unmarshal([]byte(jsonPart), &qr); err != nil {
 			log.Printf("[QUEST_RESULT] parse error: %v (raw: %s)", err, jsonPart)
 			return
 		}
-		result.ServerScore        = qr.Score
-		result.QuestKills         = qr.Kills
-		result.QuestFlyingKills   = qr.FlyingKills
-		result.QuestMosquitoKills = qr.MosquitoKills
-		result.QuestPlatforms     = qr.Platforms
-		result.QuestCoins         = qr.Coins
-		result.QuestGoldenCarrots = qr.GoldenCarrots
-		result.QuestPowerups      = qr.Powerups
-		result.QuestTookDamage    = qr.TookDamage
-		result.QuestItemTypes     = qr.ItemTypes
-		result.QuestLivesLeft     = qr.LivesLeft
-		result.QuestUsedMirror    = qr.UsedMirror
-		result.QuestUsedPowerup   = qr.UsedPowerup
-		result.QuestNoCoins       = qr.NoCoins
-		result.QuestEnemyTypes    = qr.EnemyTypes
-		result.QuestComboMax      = qr.ComboMax
-		result.QuestNoHitMax      = qr.NoHitMax
-		result.QuestKillsNoDmg    = qr.KillsNoDmg
-		result.QuestHighestY      = qr.HighestY
-		result.QuestHasResult     = true
-		log.Printf("[QUEST_RESULT] kills=%d fly=%d mosq=%d plat=%d coins=%d golden=%d pw=%d dmg=%v itypes=%d lives=%d combo=%d nohit=%d hy=%d",
+		result.ServerScore         = qr.Score
+		result.QuestKills          = qr.Kills
+		result.QuestFlyingKills    = qr.FlyingKills
+		result.QuestMosquitoKills  = qr.MosquitoKills
+		result.QuestPlatforms      = qr.Platforms
+		result.QuestCoins          = qr.Coins
+		result.QuestGoldenCarrots  = qr.GoldenCarrots
+		result.QuestPowerups       = qr.Powerups
+		result.QuestTookDamage     = qr.TookDamage
+		result.QuestItemTypes      = qr.ItemTypes
+		result.QuestLivesLeft      = qr.LivesLeft
+		result.QuestUsedMirror     = qr.UsedMirror
+		result.QuestUsedPowerup    = qr.UsedPowerup
+		result.QuestNoCoins        = qr.NoCoins
+		result.QuestEnemyTypes     = qr.EnemyTypes
+		result.QuestComboMax       = qr.ComboMax
+		result.QuestNoHitMax       = qr.NoHitMax
+		result.QuestKillsNoDmg     = qr.KillsNoDmg
+		result.QuestHighestY       = qr.HighestY
+		result.QuestBossesDefeated  = qr.BossesDefeated
+		result.QuestChestsFound     = qr.ChestsFound
+		result.QuestHasResult      = true
+		log.Printf("[QUEST_RESULT] kills=%d fly=%d mosq=%d plat=%d coins=%d golden=%d pw=%d dmg=%v itypes=%d lives=%d combo=%d nohit=%d hy=%d bosses=%d chests=%d",
 			qr.Kills, qr.FlyingKills, qr.MosquitoKills, qr.Platforms, qr.Coins, qr.GoldenCarrots,
-			qr.Powerups, qr.TookDamage, qr.ItemTypes, qr.LivesLeft, qr.ComboMax, qr.NoHitMax, qr.HighestY)
+			qr.Powerups, qr.TookDamage, qr.ItemTypes, qr.LivesLeft, qr.ComboMax, qr.NoHitMax, qr.HighestY, qr.BossesDefeated, qr.ChestsFound)
 		return
 	}
 }
