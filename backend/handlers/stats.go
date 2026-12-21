@@ -291,7 +291,6 @@ func (s *Server) handleLeaderboard(ctx *fasthttp.RequestCtx) {
 		"offset":      offset,
 		"count":       len(entries),
 		"enabled":     enabled,
-		"league":      s.Store.GetWeeklyLeagueStatus(selfPlayerID),
 	})
 }
 

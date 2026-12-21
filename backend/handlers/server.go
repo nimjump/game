@@ -226,8 +226,6 @@ func (s *Server) Register(r *router.Router) {
 	r.POST("/backend/quests/claim", rl(s.handleQuestClaim))
 	r.GET("/backend/streak/status", rl(s.handleStreakStatus))
 	r.POST("/backend/streak/claim", rl(s.handleStreakClaim))
-	r.GET("/backend/league/status", rl(s.handleLeagueStatus))
-	r.POST("/backend/league/claim", rl(s.handleLeagueClaim))
 	r.GET("/backend/rewards/history", rl(s.handleRewardHistory))
 	r.POST("/backend/client-log", rl(s.handleClientLog))
 
@@ -700,7 +698,6 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 				_ = s.Store.Save(stored)
 
 				if !simFlagged && playerID != "" {
-					s.Store.UpdateWeeklyBestScore(playerID, result.ServerScore)
 					if result.QuestBossesDefeated == 0 && bossesDef > 0 {
 						result.QuestBossesDefeated = bossesDef
 					}
@@ -815,8 +812,6 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 
 	chestsEarned := 0
 	if !flagged {
-		s.Store.UpdateWeeklyBestScore(authedPlayer, serverScore)
-
 		simRes := &game.GodotReplayResult{
 			ServerScore:         serverScore,
 			Ticks:               req.Ticks,
