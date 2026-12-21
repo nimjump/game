@@ -267,7 +267,55 @@ func (s *Store) ScoreMismatchTolerance() float64 {
 	return pct / 100.0
 }
 
+func cloneFloatPtr(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneAppConfig(cfg AppConfig) AppConfig {
+	out := cfg
+	if cfg.QuestRewardOverrides != nil {
+		out.QuestRewardOverrides = make(map[string]float64, len(cfg.QuestRewardOverrides))
+		for k, v := range cfg.QuestRewardOverrides {
+			out.QuestRewardOverrides[k] = v
+		}
+	}
+	if cfg.QuestTargetOverrides != nil {
+		out.QuestTargetOverrides = make(map[string]int, len(cfg.QuestTargetOverrides))
+		for k, v := range cfg.QuestTargetOverrides {
+			out.QuestTargetOverrides[k] = v
+		}
+	}
+	out.StreakRewardBaseNIM = cloneFloatPtr(cfg.StreakRewardBaseNIM)
+	out.StreakRewardExtraPerDayNIM = cloneFloatPtr(cfg.StreakRewardExtraPerDayNIM)
+	out.StreakRewardMaxNIM = cloneFloatPtr(cfg.StreakRewardMaxNIM)
+	out.MaxRewardAccountsPerIP = cloneIntPtr(cfg.MaxRewardAccountsPerIP)
+	out.ScoreMismatchTolerancePercent = cloneFloatPtr(cfg.ScoreMismatchTolerancePercent)
+	out.BossBountyRewardNIM = cloneFloatPtr(cfg.BossBountyRewardNIM)
+	out.BossKillRewardNIM = cloneFloatPtr(cfg.BossKillRewardNIM)
+	return out
+}
+
 func (s *Store) GetAppConfig() AppConfig {
+	s.appCfgMu.RLock()
+	if s.appCfgLoaded {
+		cached := cloneAppConfig(s.appCfgVal)
+		s.appCfgMu.RUnlock()
+		return cached
+	}
+	s.appCfgMu.RUnlock()
+
 	cfg := defaultAppConfig()
 	_ = s.db.View(func(txn *badger.Txn) error {
 		item, err := txn.Get([]byte(keyAppConfig))
@@ -278,6 +326,11 @@ func (s *Store) GetAppConfig() AppConfig {
 			return json.Unmarshal(v, &cfg)
 		})
 	})
+
+	s.appCfgMu.Lock()
+	s.appCfgVal = cloneAppConfig(cfg)
+	s.appCfgLoaded = true
+	s.appCfgMu.Unlock()
 	return cfg
 }
 
@@ -286,9 +339,16 @@ func (s *Store) SaveAppConfig(cfg AppConfig) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(txn *badger.Txn) error {
+	if err := s.db.Update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(keyAppConfig), data)
-	})
+	}); err != nil {
+		return err
+	}
+	s.appCfgMu.Lock()
+	s.appCfgVal = cloneAppConfig(cfg)
+	s.appCfgLoaded = true
+	s.appCfgMu.Unlock()
+	return nil
 }
 
 // SetUpdateActive — admin-triggered on/off switch. true blocks new games

@@ -1,8 +1,12 @@
 package game
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
+	"sync"
 	"time"
 
 	badger "github.com/dgraph-io/badger/v4"
@@ -13,7 +17,50 @@ const sessionTTL = 90 * 24 * time.Hour // 90 days
 
 const keyDevMode = "cfg:developer_mode"
 
-type Store struct{ db *badger.DB }
+type authCacheEntry struct {
+	sess     models.AuthSession
+	cachedAt time.Time
+}
+
+type lbCacheEntry struct {
+	ranked   []SessionSummary
+	cachedAt time.Time
+}
+
+type Store struct {
+	db *badger.DB
+
+	seedClaimMu sync.Mutex
+
+	devModeMu     sync.RWMutex
+	devModeLoaded bool
+	devModeVal    bool
+
+	appCfgMu     sync.RWMutex
+	appCfgLoaded bool
+	appCfgVal    AppConfig
+
+	lbCfgMu     sync.RWMutex
+	lbCfgLoaded bool
+	lbCfgVal    models.LeaderboardConfig
+
+	nimiqCfgMu     sync.RWMutex
+	nimiqCfgLoaded bool
+	nimiqCfgVal    models.NimiqConfig
+	nimiqCfgSource string
+
+	lbCacheMu sync.RWMutex
+	lbCache   map[string]lbCacheEntry
+
+	authCacheMu sync.RWMutex
+	authCache   map[string]authCacheEntry
+
+	adminSessMu   sync.Mutex
+	adminSessSeen map[string]int64
+
+	playerIPMu   sync.Mutex
+	playerIPSeen map[string]int64
+}
 
 // globalStore — set once by NewStore(). There is only ever one Store in
 // this app; this lets a handful of free functions that don't carry a
@@ -24,9 +71,52 @@ type Store struct{ db *badger.DB }
 var globalStore *Store
 
 func NewStore(db *badger.DB) *Store {
-	s := &Store{db: db}
+	s := &Store{
+		db:            db,
+		lbCache:       make(map[string]lbCacheEntry),
+		authCache:     make(map[string]authCacheEntry),
+		adminSessSeen: make(map[string]int64),
+		playerIPSeen:  make(map[string]int64),
+	}
 	globalStore = s
 	return s
+}
+
+// InvalidateAllCaches clears all in-memory read-through caches on Store
+// (e.g. after DB restore or admin category wipe). Never acquires multiple locks
+// simultaneously.
+func (s *Store) InvalidateAllCaches() {
+	s.devModeMu.Lock()
+	s.devModeLoaded = false
+	s.devModeMu.Unlock()
+
+	s.appCfgMu.Lock()
+	s.appCfgLoaded = false
+	s.appCfgMu.Unlock()
+
+	s.lbCfgMu.Lock()
+	s.lbCfgLoaded = false
+	s.lbCfgMu.Unlock()
+
+	s.nimiqCfgMu.Lock()
+	s.nimiqCfgLoaded = false
+	s.nimiqCfgMu.Unlock()
+
+	s.lbCacheMu.Lock()
+	s.lbCache = make(map[string]lbCacheEntry)
+	s.lbCacheMu.Unlock()
+
+	s.authCacheMu.Lock()
+	s.authCache = make(map[string]authCacheEntry)
+	s.authCacheMu.Unlock()
+
+	s.adminSessMu.Lock()
+	s.adminSessSeen = make(map[string]int64)
+	s.adminSessMu.Unlock()
+
+	s.playerIPMu.Lock()
+	s.playerIPSeen = make(map[string]int64)
+	s.playerIPMu.Unlock()
 }
 
 // clearPrefix — deletes every key under the given prefix, batching the
@@ -75,6 +165,14 @@ func (s *Store) clearPrefix(prefix string) (int, error) {
 
 // GetDeveloperMode — returns whether developer mode is currently enabled
 func (s *Store) GetDeveloperMode() bool {
+	s.devModeMu.RLock()
+	if s.devModeLoaded {
+		val := s.devModeVal
+		s.devModeMu.RUnlock()
+		return val
+	}
+	s.devModeMu.RUnlock()
+
 	var on bool
 	_ = s.db.View(func(txn *badger.Txn) error {
 		item, err := txn.Get([]byte(keyDevMode))
@@ -86,6 +184,11 @@ func (s *Store) GetDeveloperMode() bool {
 			return nil
 		})
 	})
+
+	s.devModeMu.Lock()
+	s.devModeVal = on
+	s.devModeLoaded = true
+	s.devModeMu.Unlock()
 	return on
 }
 
@@ -95,9 +198,16 @@ func (s *Store) SetDeveloperMode(enabled bool) error {
 	if enabled {
 		val = 1
 	}
-	return s.db.Update(func(txn *badger.Txn) error {
+	if err := s.db.Update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(keyDevMode), []byte{val})
-	})
+	}); err != nil {
+		return err
+	}
+	s.devModeMu.Lock()
+	s.devModeVal = enabled
+	s.devModeLoaded = true
+	s.devModeMu.Unlock()
+	return nil
 }
 
 func key(id string) []byte     { return []byte("s:" + id) }
@@ -180,8 +290,8 @@ func (s *Store) BackfillPlayerRegistry() {
 	existing := s.ListPlayerRegistry()
 	toSeed := map[string]int64{}
 
-	// 1. Live sessions
-	for _, sess := range s.List(false, 0) {
+	// 1. Live sessions (lightweight summary decode avoids allocating replay logs)
+	for _, sess := range s.ListSummaries(false, 0) {
 		if sess.PlayerID == "" {
 			continue
 		}
@@ -247,7 +357,7 @@ func (s *Store) BackfillPlayerRegistry() {
 
 func (s *Store) Save(sess *models.Session) error {
 	data, _ := json.Marshal(sess)
-	return s.db.Update(func(txn *badger.Txn) error {
+	err := s.db.Update(func(txn *badger.Txn) error {
 		if err := txn.SetEntry(badger.NewEntry(key(sess.SessionID), data).WithTTL(sessionTTL)); err != nil {
 			return err
 		}
@@ -264,6 +374,10 @@ func (s *Store) Save(sess *models.Session) error {
 		}
 		return nil
 	})
+	if err == nil {
+		s.invalidateLeaderboardCache()
+	}
+	return err
 }
 
 // SeedExists — has this seed been used before?
@@ -275,6 +389,50 @@ func (s *Store) SeedExists(seed int64) bool {
 		return nil
 	})
 	return exists
+}
+
+// ClaimSeed atomically claims a game seed before verification so concurrent
+// requests with the same seed cannot race past SeedExists and double-credit rewards.
+func (s *Store) ClaimSeed(seed int64, sessionID string) (bool, error) {
+	if seed == 0 {
+		return false, fmt.Errorf("invalid_seed")
+	}
+	s.seedClaimMu.Lock()
+	defer s.seedClaimMu.Unlock()
+
+	claimed := false
+	err := s.db.Update(func(txn *badger.Txn) error {
+		_, gerr := txn.Get(seedKey(seed))
+		if gerr == nil {
+			return nil // already claimed
+		}
+		if gerr != badger.ErrKeyNotFound {
+			return gerr
+		}
+		if serr := txn.SetEntry(badger.NewEntry(seedKey(seed), []byte(sessionID)).WithTTL(sessionTTL)); serr != nil {
+			return serr
+		}
+		claimed = true
+		return nil
+	})
+	return claimed, err
+}
+
+// ReleaseSeed releases a previously claimed seed if pre-save validation rejects the run.
+func (s *Store) ReleaseSeed(seed int64) error {
+	if seed == 0 {
+		return nil
+	}
+	s.seedClaimMu.Lock()
+	defer s.seedClaimMu.Unlock()
+
+	return s.db.Update(func(txn *badger.Txn) error {
+		err := txn.Delete(seedKey(seed))
+		if err == badger.ErrKeyNotFound {
+			return nil
+		}
+		return err
+	})
 }
 
 // NOTE: ClaimQuestProgressForSession (a "first call per session_id wins"
@@ -302,6 +460,104 @@ func (s *Store) Get(id string) (*models.Session, error) {
 	return &sess, nil
 }
 
+// nonEmptyJSONString inspects raw JSON bytes for a string field (such as the
+// large base64 replay log) without allocating or copying its string contents.
+type nonEmptyJSONString bool
+
+func (n *nonEmptyJSONString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	*n = nonEmptyJSONString(len(trimmed) > 2 && !bytes.Equal(trimmed, []byte("null")))
+	return nil
+}
+
+// flexInt64 decodes both string-encoded int64 seeds ("12345") and legacy
+// numeric seeds (12345) cleanly.
+type flexInt64 int64
+
+func (f *flexInt64) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*f = 0
+		return nil
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		trimmed = trimmed[1 : len(trimmed)-1]
+	}
+	if len(trimmed) == 0 {
+		*f = 0
+		return nil
+	}
+	v, err := strconv.ParseInt(string(trimmed), 10, 64)
+	if err != nil {
+		return err
+	}
+	*f = flexInt64(v)
+	return nil
+}
+
+// SessionSummary holds all lightweight session metadata needed by list,
+// leaderboard, stats, profile, and analytics views without decoding huge
+// base64 replay logs or secret keys.
+type SessionSummary struct {
+	SessionID      string              `json:"session_id"`
+	Seed           flexInt64           `json:"seed"`
+	State          models.SessionState `json:"state"`
+	PlayerID       string              `json:"player_id"`
+	Nickname       string              `json:"nickname"`
+	ClientScore    int                 `json:"client_score"`
+	ServerScore    int                 `json:"server_score"`
+	Ticks          int                 `json:"ticks"`
+	Char           int                 `json:"char"`
+	GyroActive     bool                `json:"gyro_active"`
+	HasLog         nonEmptyJSONString  `json:"log"`
+	Flagged        bool                `json:"flagged"`
+	Reason         string              `json:"reason"`
+	CreatedAt      int64               `json:"created_at"`
+	SubmittedAt    int64               `json:"submitted_at"`
+	TotalKills     int                 `json:"total_kills"`
+	TotalPlatforms int                 `json:"total_platforms"`
+	CoinsCollected int                 `json:"coins_collected"`
+	ReplayError    string              `json:"replay_error"`
+}
+
+// ListSummaries — returns lightweight session summaries sorted by ServerScore
+// descending without decoding large base64 replay logs.
+func (s *Store) ListSummaries(onlyFlagged bool, limit int) []SessionSummary {
+	out := []SessionSummary{}
+	_ = s.db.View(func(txn *badger.Txn) error {
+		it := txn.NewIterator(badger.DefaultIteratorOptions)
+		defer it.Close()
+		pfx := []byte("s:")
+		for it.Seek(pfx); it.ValidForPrefix(pfx); it.Next() {
+			_ = it.Item().Value(func(v []byte) error {
+				var sum SessionSummary
+				if err := json.Unmarshal(v, &sum); err != nil {
+					return nil
+				}
+				if onlyFlagged && !sum.Flagged {
+					return nil
+				}
+				out = append(out, sum)
+				return nil
+			})
+		}
+		return nil
+	})
+	slices.SortFunc(out, func(a, b SessionSummary) int {
+		if a.ServerScore > b.ServerScore {
+			return -1
+		}
+		if a.ServerScore < b.ServerScore {
+			return 1
+		}
+		return 0
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
 // List — sorted by score descending, max limit entries.
 func (s *Store) List(onlyFlagged bool, limit int) []models.Session {
 	out := []models.Session{}
@@ -324,12 +580,15 @@ func (s *Store) List(onlyFlagged bool, limit int) []models.Session {
 		}
 		return nil
 	})
-	// insertion sort by server_score desc (small list — ok)
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j].ServerScore > out[j-1].ServerScore; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
+	slices.SortFunc(out, func(a, b models.Session) int {
+		if a.ServerScore > b.ServerScore {
+			return -1
 		}
-	}
+		if a.ServerScore < b.ServerScore {
+			return 1
+		}
+		return 0
+	})
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
@@ -349,9 +608,13 @@ func (s *Store) List(onlyFlagged bool, limit int) []models.Session {
 
 // Delete — removes a session from DB (for cleanup)
 func (s *Store) Delete(sessionID string) error {
-	return s.db.Update(func(txn *badger.Txn) error {
+	err := s.db.Update(func(txn *badger.Txn) error {
 		return txn.Delete(key(sessionID))
 	})
+	if err == nil {
+		s.invalidateLeaderboardCache()
+	}
+	return err
 }
 
 // ClearAllReplayLogs — wipes the replay log (and replay error) off every
@@ -368,12 +631,12 @@ func (s *Store) ClearAllReplayLogs() (int, error) {
 		pfx := []byte("s:")
 		for it.Seek(pfx); it.ValidForPrefix(pfx); it.Next() {
 			_ = it.Item().Value(func(v []byte) error {
-				var sess models.Session
-				if err := json.Unmarshal(v, &sess); err != nil {
+				var sum SessionSummary
+				if err := json.Unmarshal(v, &sum); err != nil {
 					return nil
 				}
-				if sess.Log != "" {
-					ids = append(ids, sess.SessionID)
+				if sum.HasLog {
+					ids = append(ids, sum.SessionID)
 				}
 				return nil
 			})

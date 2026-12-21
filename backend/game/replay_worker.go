@@ -43,6 +43,7 @@ package game
 
 import (
 	"bufio"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -72,13 +73,14 @@ type workerJob struct {
 }
 
 type godotWorker struct {
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	id      int
-	alive   bool
-	jobs    int
-	born    time.Time
-	lastJob time.Time
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	crashDir string
+	id       int
+	alive    bool
+	jobs     int
+	born     time.Time
+	lastJob  time.Time
 }
 
 type workerPool struct {
@@ -271,8 +273,11 @@ func SimulateReplayFast(replayLogB64 string, seed int64, charIdx int, gyroActive
 		return nil, fmt.Errorf("replay log decode: %w", err)
 	}
 
-	nano := time.Now().UnixNano()
-	outFile := filepath.Join(os.TempDir(), fmt.Sprintf("wrk_result_%d.json", nano))
+	pool := GetWorkerPool()
+	jobID := nextJobID(seed)
+	var rb [4]byte
+	_, _ = rand.Read(rb[:])
+	outFile := filepath.Join(pool.jobDir, fmt.Sprintf("wrk_result_%s_%s.json", jobID, hex.EncodeToString(rb[:])))
 
 	job := workerJob{
 		Seed:       fmt.Sprintf("%d", seed),
@@ -287,7 +292,6 @@ func SimulateReplayFast(replayLogB64 string, seed int64, charIdx int, gyroActive
 		timeoutSec = 60
 	}
 
-	jobID := nextJobID(seed)
 	cancelled := &atomic.Bool{}
 	submittedAt := time.Now()
 
@@ -301,7 +305,6 @@ func SimulateReplayFast(replayLogB64 string, seed int64, charIdx int, gyroActive
 		cancelled:   cancelled,
 	}
 
-	pool := GetWorkerPool()
 	qLenBefore := len(pool.jobCh)
 	log.Printf("[REPLAY_JOB] %s queued seed=%d char=%d timeout=%ds queue_len_before=%d",
 		jobID, seed, charIdx, timeoutSec, qLenBefore)
@@ -420,11 +423,16 @@ func (p *workerPool) runWorker(w *godotWorker) {
 		}
 		p.processJobs(w)
 		log.Printf("[WORKER#%d] exited after %d jobs — restarting in 2s", w.id, w.jobs)
-		time.Sleep(2 * time.Second)
 		w.mu.Lock()
+		oldCrashDir := w.crashDir
+		w.crashDir = ""
 		w.jobs = 0
 		w.alive = false
 		w.mu.Unlock()
+		if oldCrashDir != "" {
+			_ = os.RemoveAll(oldCrashDir)
+		}
+		time.Sleep(2 * time.Second)
 	}
 }
 
@@ -437,6 +445,12 @@ func (p *workerPool) startProcess(w *godotWorker) error {
 
 	crashDir := filepath.Join(os.TempDir(), fmt.Sprintf("godot_wkr_%d_%d", w.id, time.Now().UnixNano()))
 	_ = os.MkdirAll(crashDir, 0755)
+	cleanupCrashDir := true
+	defer func() {
+		if cleanupCrashDir {
+			_ = os.RemoveAll(crashDir)
+		}
+	}()
 
 	wid := fmt.Sprintf("%d", w.id)
 	// godotBinary() commonly returns a path relative to wherever the Go
@@ -518,8 +532,10 @@ func (p *workerPool) startProcess(w *godotWorker) error {
 	}
 
 	w.mu.Lock()
+	w.crashDir = crashDir
 	w.alive = true
 	w.mu.Unlock()
+	cleanupCrashDir = false
 	log.Printf("[WORKER#%d] ready (pid=%d)", w.id, cmd.Process.Pid)
 	return nil
 }

@@ -60,11 +60,11 @@ func anchorWorkingDir() {
 // file, regardless of how the process was started. Appends across restarts
 // (doesn't truncate) so a crash-and-restart doesn't erase the crash reason.
 func setupFileLogging() {
-	if err := os.MkdirAll("logs", 0o755); err != nil {
+	if err := os.MkdirAll("logs", 0o700); err != nil {
 		log.Printf("[STARTUP] could not create logs dir, file logging disabled: %v", err)
 		return
 	}
-	f, err := os.OpenFile(filepath.Join("logs", "backend.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(filepath.Join("logs", "backend.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		log.Printf("[STARTUP] could not open logs/backend.log, file logging disabled: %v", err)
 		return
@@ -175,7 +175,7 @@ func printStartupBanner(store *game.Store) {
 	if adminUser == "" && adminPassLen == 0 {
 		fmt.Println("  [ADMIN_AUTH] !!  ADMIN_USERNAME / ADMIN_PASSWORD not set — admin panel login disabled")
 	} else {
-		fmt.Printf("  [ADMIN_AUTH] username=%q password_len=%d — if these don't match what you just put in .env, something else (shell export / systemd Environment= / /etc/environment) is overriding it\n", adminUser, adminPassLen)
+		fmt.Println("  [ADMIN_AUTH] configured=true (using ADMIN_USERNAME / ADMIN_PASSWORD env)")
 	}
 
 	fmt.Println("──────────────────────────────────────────────────────")
@@ -271,7 +271,9 @@ func main() {
 	opts := badger.DefaultOptions(dbPath).
 		WithLogger(nil).
 		WithSyncWrites(true).
-		WithValueLogFileSize(64 << 20) // 64 MB vlog files (default is 2 GB)
+		WithValueLogFileSize(64 << 20). // 64 MB vlog files (default is 2 GB)
+		WithBlockCacheSize(64 << 20).
+		WithIndexCacheSize(32 << 20)
 	db, err := badger.Open(opts)
 	if err != nil {
 		log.Fatalf("[FATAL] badger open: %v", err)
@@ -411,8 +413,11 @@ func main() {
 		Concurrency:     64 * 1024, // max concurrent connections
 		ReadBufferSize:  8 * 1024,  // 8KB — sufficient for small JSON requests
 		WriteBufferSize: 8 * 1024,
-		ReadTimeout:     10e9, // 10s
-		WriteTimeout:    30e9, // 30s (replay submit can be large)
+		ReadTimeout:     10 * time.Second,
+		WriteTimeout:    30 * time.Second, // replay submit can be large
+		IdleTimeout:     60 * time.Second,
+		MaxConnsPerIP:   256,
+		MaxRequestsPerConn: 1000,
 		// 250MB — big enough for admin replay-binary uploads (Godot .exe export
 		// can be 100MB+). Public routes (submit etc.) validate their own much
 		// smaller size limits after parsing, so this only raises the hard
@@ -505,6 +510,9 @@ func corsMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 
 		// CORS + security gates for /backend/* endpoints
 		if strings.HasPrefix(path, "/backend") {
+			ctx.Response.Header.Set("X-Frame-Options", "DENY")
+			ctx.Response.Header.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+			ctx.Response.Header.Add("Vary", "Origin")
 			if len(ctx.Request.Body()) > 0 {
 				maxBody := 64 * 1024
 				switch path {
@@ -555,7 +563,7 @@ func corsMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 					}
 				}
 			}
-			ctx.Response.Header.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			ctx.Response.Header.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 			ctx.Response.Header.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		}
 

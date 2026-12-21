@@ -88,7 +88,9 @@ func (s *Store) DatabaseOverview() []DBCategory {
 func (s *Store) ClearDBCategory(categoryKey string) (int, error) {
 	for _, c := range dbCategories {
 		if c.Key == categoryKey {
-			return s.clearPrefix(c.Prefix)
+			n, err := s.clearPrefix(c.Prefix)
+			s.InvalidateAllCaches()
+			return n, err
 		}
 	}
 	return 0, fmt.Errorf("unknown database category: %q", categoryKey)

@@ -8,9 +8,11 @@ package handlers
 // GET    /backend/admin/replay-failed — admin: list replay_failed sessions
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/valyala/fasthttp"
@@ -134,7 +136,7 @@ func (s *Server) handleAdminDeleteClientLogs(ctx *fasthttp.RequestCtx) {
 
 // GET /backend/admin/replay-failed
 func (s *Server) handleAdminReplayFailed(ctx *fasthttp.RequestCtx) {
-	all := s.Store.List(false, 0)
+	all := s.Store.ListSummaries(false, 0)
 	type failedOut struct {
 		SessionID   string `json:"session_id"`
 		PlayerID    string `json:"player_id"`
@@ -154,14 +156,12 @@ func (s *Server) handleAdminReplayFailed(ctx *fasthttp.RequestCtx) {
 			ClientScore: sess.ClientScore,
 			ReplayError: sess.ReplayError,
 			SubmittedAt: sess.SubmittedAt,
-			HasLog:      sess.Log != "",
+			HasLog:      bool(sess.HasLog),
 		})
 	}
-	for i := 0; i < len(out)-1; i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j].SubmittedAt > out[i].SubmittedAt { out[i], out[j] = out[j], out[i] }
-		}
-	}
+	slices.SortFunc(out, func(a, b failedOut) int {
+		return cmp.Compare(b.SubmittedAt, a.SubmittedAt)
+	})
 	if out == nil { out = []failedOut{} }
 	writeJSON(ctx, 200, map[string]any{"sessions": out, "count": len(out)})
 }

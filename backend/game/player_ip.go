@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,8 +25,10 @@ import (
 )
 
 const (
-	keyPlayerIPPfx = "playerip:" // + playerID + "\x00" + ip
-	keyIPGeoPfx    = "ipgeo:"    // + ip
+	keyPlayerIPPfx         = "playerip:" // + playerID + "\x00" + ip
+	keyIPGeoPfx            = "ipgeo:"    // + ip
+	playerIPDebounceWindow = 5 * time.Minute
+	maxPlayerIPThrottle    = 32768
 )
 
 type PlayerIPRecord struct {
@@ -40,15 +43,27 @@ func playerIPKey(playerID, ip string) []byte {
 	return []byte(keyPlayerIPPfx + playerID + "\x00" + ip)
 }
 
-// RecordPlayerIP — upserts the IP a player just authenticated from. Safe to
-// call on every auth verify/restore (cheap single-key read-modify-write,
-// same pattern as RecordDailyActivity).
+// RecordPlayerIP — upserts the IP a player just authenticated from,
+// debounced to at most once every 5 minutes per (playerID, ip) pair.
 func (s *Store) RecordPlayerIP(playerID, ip string) error {
 	if playerID == "" || ip == "" {
 		return nil
 	}
 	now := time.Now().Unix()
-	return s.db.Update(func(txn *badger.Txn) error {
+	throttleKey := playerID + "\x00" + ip
+
+	s.playerIPMu.Lock()
+	if last, ok := s.playerIPSeen[throttleKey]; ok && now-last < int64(playerIPDebounceWindow.Seconds()) {
+		s.playerIPMu.Unlock()
+		return nil
+	}
+	if len(s.playerIPSeen) >= maxPlayerIPThrottle {
+		s.playerIPSeen = make(map[string]int64)
+	}
+	s.playerIPSeen[throttleKey] = now
+	s.playerIPMu.Unlock()
+
+	err := s.db.Update(func(txn *badger.Txn) error {
 		key := playerIPKey(playerID, ip)
 		var rec PlayerIPRecord
 		item, gerr := txn.Get(key)
@@ -70,6 +85,12 @@ func (s *Store) RecordPlayerIP(playerID, ip string) error {
 		}
 		return txn.Set(key, data)
 	})
+	if err != nil {
+		s.playerIPMu.Lock()
+		delete(s.playerIPSeen, throttleKey)
+		s.playerIPMu.Unlock()
+	}
+	return err
 }
 
 // ListPlayerIPs — every IP a player has ever authenticated from, most
@@ -92,13 +113,15 @@ func (s *Store) ListPlayerIPs(playerID string) []PlayerIPRecord {
 		}
 		return nil
 	})
-	for i := 0; i < len(out)-1; i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j].LastSeen > out[i].LastSeen {
-				out[i], out[j] = out[j], out[i]
-			}
+	slices.SortFunc(out, func(a, b PlayerIPRecord) int {
+		if a.LastSeen > b.LastSeen {
+			return -1
 		}
-	}
+		if a.LastSeen < b.LastSeen {
+			return 1
+		}
+		return 0
+	})
 	return out
 }
 
@@ -113,7 +136,14 @@ type IPGeo struct {
 
 func ipGeoKey(ip string) []byte { return []byte(keyIPGeoPfx + ip) }
 
-var ipGeoHTTPClient = &http.Client{Timeout: 3 * time.Second}
+var ipGeoHTTPClient = &http.Client{
+	Timeout: 3 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
 
 // GetIPGeo — country for a single IP, cached forever once resolved (a
 // residential/hosting IP's country essentially never changes, and this is
@@ -284,12 +314,14 @@ func (s *Store) CountryBreakdown() []CountryBreakdownEntry {
 	for k, v := range counts {
 		out = append(out, CountryBreakdownEntry{CountryCode: k.code, CountryName: k.name, Count: v})
 	}
-	for i := 0; i < len(out)-1; i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j].Count > out[i].Count {
-				out[i], out[j] = out[j], out[i]
-			}
+	slices.SortFunc(out, func(a, b CountryBreakdownEntry) int {
+		if a.Count > b.Count {
+			return -1
 		}
-	}
+		if a.Count < b.Count {
+			return 1
+		}
+		return 0
+	})
 	return out
 }

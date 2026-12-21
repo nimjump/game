@@ -76,6 +76,7 @@ func urlEnvOrDefault(key, fallback string) string {
 var extraAllowedOrigins = loadExtraAllowedOrigins()
 
 var allowTrycloudflareOrigins = os.Getenv("ALLOW_TRYCLOUDFLARE_ORIGINS") == "true"
+var allowRunAppOrigins = os.Getenv("ALLOW_RUN_APP_ORIGINS") == "true"
 
 func loadExtraAllowedOrigins() map[string]bool {
 	m := map[string]bool{}
@@ -115,7 +116,7 @@ func IsAllowedOrigin(origin string) bool {
 	if allowTrycloudflareOrigins && strings.HasPrefix(origin, "https://") && strings.HasSuffix(origin, ".trycloudflare.com") {
 		return true
 	}
-	if strings.HasPrefix(origin, "https://") && strings.HasSuffix(origin, ".run.app") {
+	if allowRunAppOrigins && strings.HasPrefix(origin, "https://") && strings.HasSuffix(origin, ".run.app") {
 		return true
 	}
 	if strings.HasPrefix(origin, "http://localhost:") || origin == "http://localhost" ||
@@ -126,7 +127,7 @@ func IsAllowedOrigin(origin string) bool {
 }
 
 // IsAllowedRequestOrigin validates Origin against static allowlists as well as
-// the active request's own Host / X-Forwarded-Host header (same-origin behind reverse proxy).
+// the active request's own Host / X-Forwarded-Host header (same-origin behind trusted reverse proxy).
 func IsAllowedRequestOrigin(ctx *fasthttp.RequestCtx, origin string) bool {
 	if origin == "" {
 		return true
@@ -138,7 +139,17 @@ func IsAllowedRequestOrigin(ctx *fasthttp.RequestCtx, origin string) bool {
 	if err != nil || u.Host == "" {
 		return false
 	}
-	reqHost := strings.TrimSpace(string(ctx.Request.Header.Peek("X-Forwarded-Host")))
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if ctx == nil {
+		return false
+	}
+	var reqHost string
+	if isTrustedProxy(ctx) {
+		reqHost = strings.TrimSpace(string(ctx.Request.Header.Peek("X-Forwarded-Host")))
+	}
 	if reqHost == "" {
 		reqHost = strings.TrimSpace(string(ctx.Host()))
 	}

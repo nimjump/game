@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -185,26 +186,39 @@ func ensureReadableBySGDirUser(sgDir, binPath, pckPath string) {
 	}
 }
 
-// extractLinuxBinary — extracts ALL files from replay.zip into sgDir.
+const (
+	maxZipEntries    = 16
+	maxZipFileBytes  = int64(512 << 20)
+	maxZipTotalBytes = int64(512 << 20)
+)
+
+var safeZipBaseNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+func isAllowedReplayZipFile(name string) bool {
+	return name == "replay" || name == "replay.pck" || strings.HasSuffix(name, ".pck") || strings.HasSuffix(name, ".so")
+}
+
+// ExtractLinuxBinary validates and safely extracts replay binary assets from replay.zip.
+func ExtractLinuxBinary(sgDir string) (string, error) {
+	return extractLinuxBinary(sgDir)
+}
+
+// extractLinuxBinary — validates and safely extracts replay files from replay.zip into sgDir.
 // The zip contains the Linux binary ("replay") and its data file ("replay.pck").
-// Both must exist side-by-side for Godot to run.
 func extractLinuxBinary(sgDir string) (string, error) {
-	zipPath := filepath.Join(sgDir, "replay.zip")
-	binPath := filepath.Join(sgDir, "replay")
+	absSgDir, err := filepath.Abs(sgDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve dir failed: %w", err)
+	}
+	zipPath := filepath.Join(absSgDir, "replay.zip")
+	binPath := filepath.Join(absSgDir, "replay")
 
 	// Already extracted — check both binary and pck exist
-	pckPath := filepath.Join(sgDir, "replay.pck")
-	binOK  := func() bool { _, e := os.Stat(binPath); return e == nil }()
-	pckOK  := func() bool { _, e := os.Stat(pckPath); return e == nil }()
+	pckPath := filepath.Join(absSgDir, "replay.pck")
+	binOK := func() bool { _, e := os.Stat(binPath); return e == nil }()
+	pckOK := func() bool { _, e := os.Stat(pckPath); return e == nil }()
 	if binOK && pckOK {
-		// Re-apply permissions even on the "already extracted" fast path.
-		// Files extracted by an OLDER version of this code (before these
-		// umask fixes existed) may still be sitting here with overly
-		// restrictive permissions from a previous run — this unconditional
-		// re-chmod (bypasses umask, unlike the perm passed to WriteFile)
-		// guarantees the Godot worker can always read/execute them,
-		// regardless of when/how they were originally written to disk.
-		ensureReadableBySGDirUser(sgDir, binPath, pckPath)
+		ensureReadableBySGDirUser(absSgDir, binPath, pckPath)
 		log.Printf("[REPLAY] already extracted: %s", binPath)
 		return binPath, nil
 	}
@@ -213,7 +227,7 @@ func extractLinuxBinary(sgDir string) (string, error) {
 		return "", fmt.Errorf("replay.zip not found: %s", zipPath)
 	}
 
-	log.Printf("[REPLAY] extracting replay.zip -> %s", sgDir)
+	log.Printf("[REPLAY] extracting replay.zip -> %s", absSgDir)
 
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -221,57 +235,106 @@ func extractLinuxBinary(sgDir string) (string, error) {
 	}
 	defer r.Close()
 
+	if len(r.File) > maxZipEntries {
+		return "", fmt.Errorf("zip contains too many entries (%d > %d)", len(r.File), maxZipEntries)
+	}
+
 	var foundBin bool
+	var totalWritten int64
 	for _, f := range r.File {
+		if f.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("zip symlink entry rejected: %s", f.Name)
+		}
+		if strings.Contains(f.Name, "..") || strings.ContainsAny(f.Name, "\\\x00") || strings.HasPrefix(f.Name, "/") {
+			return "", fmt.Errorf("unsafe zip entry path rejected: %s", f.Name)
+		}
 		if f.FileInfo().IsDir() {
 			continue
 		}
+		if strings.Contains(f.Name, "/") {
+			return "", fmt.Errorf("nested zip path rejected: %s", f.Name)
+		}
 		name := filepath.Base(f.Name)
-		outPath := filepath.Join(sgDir, name)
+		if name == "." || name == ".." || !safeZipBaseNameRe.MatchString(name) {
+			return "", fmt.Errorf("invalid zip entry filename: %s", name)
+		}
+		if !isAllowedReplayZipFile(name) {
+			return "", fmt.Errorf("disallowed file type in replay zip: %s", name)
+		}
+		if f.UncompressedSize64 > uint64(maxZipFileBytes) {
+			return "", fmt.Errorf("zip entry too large: %s (%d bytes)", name, f.UncompressedSize64)
+		}
+		outPath := filepath.Join(absSgDir, name)
+		if !strings.HasPrefix(outPath, absSgDir+string(filepath.Separator)) {
+			return "", fmt.Errorf("zip path escapes target dir: %s", f.Name)
+		}
 
 		// Skip if already exists
 		if _, err := os.Stat(outPath); err == nil {
 			log.Printf("[REPLAY] already exists, skipping: %s", name)
-			// Same re-chmod as the fast-path above — a pre-existing file
-			// from an older run may still have root-only permissions.
 			perm := os.FileMode(0644)
-			if name == "replay" || !strings.Contains(name, ".") {
+			if name == "replay" {
 				perm = 0755
+				foundBin = true
 			}
 			if err := os.Chmod(outPath, perm); err != nil {
 				log.Printf("[REPLAY] chmod %o failed for %s: %v", perm, outPath, err)
 			}
-			if name == "replay" { foundBin = true }
 			continue
+		}
+
+		remaining := maxZipTotalBytes - totalWritten
+		if remaining <= 0 {
+			return "", fmt.Errorf("zip total extracted size exceeds limit (%d bytes)", maxZipTotalBytes)
+		}
+		entryLimit := maxZipFileBytes
+		if remaining < entryLimit {
+			entryLimit = remaining
 		}
 
 		rc, err := f.Open()
 		if err != nil {
 			return "", fmt.Errorf("zip entry open failed (%s): %w", name, err)
 		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
-		if err != nil {
-			return "", fmt.Errorf("zip read failed (%s): %w", name, err)
+
+		tmpFile, terr := os.CreateTemp(absSgDir, ".extract-*")
+		if terr != nil {
+			rc.Close()
+			return "", fmt.Errorf("create temp file failed (%s): %w", name, terr)
 		}
+		tmpPath := tmpFile.Name()
+
+		written, copyErr := io.Copy(tmpFile, io.LimitReader(rc, entryLimit+1))
+		closeErr := tmpFile.Close()
+		rc.Close()
+
+		if copyErr != nil || closeErr != nil {
+			_ = os.Remove(tmpPath)
+			if copyErr != nil {
+				return "", fmt.Errorf("zip read/write failed (%s): %w", name, copyErr)
+			}
+			return "", fmt.Errorf("temp close failed (%s): %w", name, closeErr)
+		}
+		if written > entryLimit {
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("zip entry %s exceeded size budget (%d > %d)", name, written, entryLimit)
+		}
+		totalWritten += written
 
 		perm := os.FileMode(0644)
-		if name == "replay" || !strings.Contains(name, ".") {
-			perm = 0755 // executable
+		if name == "replay" {
+			perm = 0755
+			foundBin = true
 		}
-		if err := os.WriteFile(outPath, data, perm); err != nil {
-			return "", fmt.Errorf("write failed (%s): %w", name, err)
+		if err := os.Chmod(tmpPath, perm); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("chmod failed (%s): %w", name, err)
 		}
-		// os.WriteFile's perm arg is masked by the process umask, which can
-		// silently turn our requested 0644 into something more restrictive.
-		// Explicit os.Chmod bypasses umask entirely, guaranteeing the exact
-		// mode so the Godot worker can always read replay.pck / execute the
-		// replay binary.
-		if err := os.Chmod(outPath, perm); err != nil {
-			log.Printf("[REPLAY] chmod %o failed for %s: %v", perm, outPath, err)
+		if err := os.Rename(tmpPath, outPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("rename failed (%s): %w", name, err)
 		}
-		log.Printf("[REPLAY] extracted: %s (%d bytes, perm=%o)", name, len(data), perm)
-		if name == "replay" { foundBin = true }
+		log.Printf("[REPLAY] extracted: %s (%d bytes, perm=%o)", name, written, perm)
 	}
 
 	if !foundBin {

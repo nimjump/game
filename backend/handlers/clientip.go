@@ -152,21 +152,21 @@ func isCloudflareIP(ip net.IP) bool {
 //     IP list hasn't been fetched successfully yet) — use RemoteIP()
 //     directly. Headers are NOT trusted in this branch since anyone can
 //     forge them.
+// isTrustedProxy returns true only when the direct TCP peer is Cloudflare's
+// edge or loopback (local cloudflared / reverse proxy). Forwarded headers from
+// untrusted peers are ignored to prevent IP and Host spoofing.
+func isTrustedProxy(ctx *fasthttp.RequestCtx) bool {
+	if ctx == nil {
+		return false
+	}
+	peer := ctx.RemoteIP()
+	return isCloudflareIP(peer) || peer.IsLoopback()
+}
+
 func realClientIP(ctx *fasthttp.RequestCtx) string {
 	peer := ctx.RemoteIP()
 
-	// BUG FIX: with a Cloudflare TUNNEL (cloudflared running locally and
-	// dialing this server over loopback) instead of Cloudflare connecting
-	// directly to a public origin IP, the TCP peer this server ever sees is
-	// ALWAYS 127.0.0.1/::1 — never a real Cloudflare edge IP — so the
-	// isCloudflareIP(peer) check below could never pass, and every request
-	// (including admin login attempts) logged as ip=127.0.0.1 regardless of
-	// who actually connected. Trusting CF-Connecting-IP/X-Forwarded-For for
-	// loopback peers too is safe specifically because this server now binds
-	// to 127.0.0.1 only (see main.go BIND_HOST) — nothing on the network can
-	// reach the loopback interface to forge these headers directly; the only
-	// process able to connect at all is cloudflared itself.
-	if isCloudflareIP(peer) || peer.IsLoopback() {
+	if isTrustedProxy(ctx) {
 		if cf := strings.TrimSpace(string(ctx.Request.Header.Peek("CF-Connecting-IP"))); cf != "" {
 			if parsed := net.ParseIP(cf); parsed != nil {
 				return parsed.String()

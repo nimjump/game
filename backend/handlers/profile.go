@@ -7,7 +7,9 @@ package handlers
 //   GET /backend/profile?player_id= → another player's public profile card (auth required — no anonymous viewing)
 
 import (
+	"cmp"
 	"log"
+	"slices"
 
 	"github.com/valyala/fasthttp"
 
@@ -33,7 +35,7 @@ func (s *Server) handleProfile(ctx *fasthttp.RequestCtx) {
 	}
 
 	// ── Aggregate from sessions — same single pass handleStats does ────────
-	sessions := s.Store.List(false, 0)
+	sessions := s.Store.ListSummaries(false, 0)
 	var gamesPlayed, totalKills, playTimeTicks, bestScore int
 	var lastSeen int64
 	var recent []models.ProfileMatch
@@ -60,18 +62,14 @@ func (s *Server) handleProfile(ctx *fasthttp.RequestCtx) {
 			Kills:       sess.TotalKills,
 			Char:        sess.Char,
 			Flagged:     sess.Flagged,
-			HasReplay:   sess.Log != "", // same rule game.LBEntry.HasReplay uses
+			HasReplay:   bool(sess.HasLog), // same rule game.LBEntry.HasReplay uses
 			SubmittedAt: sess.SubmittedAt,
 		})
 	}
 	// Newest first, cap at 5 — same convention as handleStats's recent_games.
-	for i := 0; i < len(recent)-1; i++ {
-		for j := i + 1; j < len(recent); j++ {
-			if recent[j].SubmittedAt > recent[i].SubmittedAt {
-				recent[i], recent[j] = recent[j], recent[i]
-			}
-		}
-	}
+	slices.SortFunc(recent, func(a, b models.ProfileMatch) int {
+		return cmp.Compare(b.SubmittedAt, a.SubmittedAt)
+	})
 	if len(recent) > 5 {
 		recent = recent[:5]
 	}

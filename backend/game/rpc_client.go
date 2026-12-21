@@ -139,6 +139,71 @@ func rpcEnvInt(key string, def int) int {
 	return def
 }
 
+var (
+	cgnatPrefixRPC    = netip.MustParsePrefix("100.64.0.0/10")
+	awsMetaIPv6Prefix = netip.MustParsePrefix("fd00:ec2::/32")
+)
+
+func allowLocalRPC() bool {
+	return isTruthyEnv("ALLOW_LOCAL_RPC")
+}
+
+func isBlockedRPCIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() {
+		return true
+	}
+	if allowLocalRPC() {
+		return false
+	}
+	return ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified() ||
+		cgnatPrefixRPC.Contains(ip) ||
+		awsMetaIPv6Prefix.Contains(ip)
+}
+
+// ValidateRPCURL enforces http/https schemes, rejects embedded credentials,
+// and blocks loopback, private, link-local, metadata, and CGNAT destinations
+// unless ALLOW_LOCAL_RPC=true.
+func ValidateRPCURL(rawURL string) error {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return fmt.Errorf("empty RPC URL")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("unsupported URL scheme %q (use http or https)", u.Scheme)
+	}
+	if u.User != nil {
+		return fmt.Errorf("embedded credentials in RPC URL are not allowed")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return fmt.Errorf("missing host in RPC URL")
+	}
+	if !allowLocalRPC() {
+		if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+			strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") ||
+			host == "metadata.google.internal" {
+			return fmt.Errorf("blocked local/internal RPC host %q", host)
+		}
+	}
+	if addr, perr := netip.ParseAddr(host); perr == nil {
+		if isBlockedRPCIP(addr) {
+			return fmt.Errorf("blocked private/loopback/link-local RPC IP %s", addr.String())
+		}
+	}
+	return nil
+}
+
 // readRPCConfig builds the client config from the environment. The endpoint
 // URL itself still comes from the caller (GetNimiqConfig → NIMIQ_RPC_URL or
 // the admin-panel override stored in Badger), so nothing about the existing
@@ -169,7 +234,7 @@ func readRPCConfig(primaryURL string) (rpcClientConfig, error) {
 		if u == "" || seen[u] {
 			continue
 		}
-		if _, err := url.Parse(u); err != nil {
+		if err := ValidateRPCURL(u); err != nil {
 			return cfg, fmt.Errorf("invalid RPC url %q: %w", u, err)
 		}
 		seen[u] = true
@@ -409,19 +474,46 @@ func (c *rpcClient) dialContext(ctx context.Context, network, addr string) (net.
 
 	switch c.cfg.mode {
 	case rpcNetIPv6:
-		// Hard IPv6-only: if the host has no AAAA record this fails with a
-		// message that actually says so, instead of a generic dial error.
 		return c.dialFamily(ctx, d, "tcp6", addr, true)
 	case rpcNetIPv4:
 		return c.dialFamily(ctx, d, "tcp4", addr, false)
 	case rpcNetNAT64:
 		return c.dialNAT64(ctx, d, addr)
-	default: // auto: let the Go dialer do happy eyeballs (v6 preferred)
-		conn, err := d.DialContext(ctx, "tcp", addr)
-		if err == nil {
-			c.noteFamily(conn, false)
+	default: // auto: resolve & validate every returned IP before dialing
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
 		}
-		return conn, err
+		if ip, perr := netip.ParseAddr(host); perr == nil {
+			if isBlockedRPCIP(ip) {
+				return nil, fmt.Errorf("blocked RPC IP %s", ip.String())
+			}
+			conn, derr := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.Unmap().String(), port))
+			if derr == nil {
+				c.noteFamily(conn, false)
+			}
+			return conn, derr
+		}
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, fmt.Errorf("dns lookup %s: %w", host, err)
+		}
+		var lastErr error
+		for _, ip := range ips {
+			if isBlockedRPCIP(ip) {
+				return nil, fmt.Errorf("blocked resolved RPC IP %s for %s", ip.String(), host)
+			}
+			conn, derr := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.Unmap().String(), port))
+			if derr == nil {
+				c.noteFamily(conn, false)
+				return conn, nil
+			}
+			lastErr = derr
+		}
+		if lastErr == nil {
+			return nil, fmt.Errorf("no usable address for %s", host)
+		}
+		return nil, lastErr
 	}
 }
 
@@ -431,7 +523,10 @@ func (c *rpcClient) dialFamily(ctx context.Context, d *net.Dialer, network, addr
 	if err != nil {
 		return nil, err
 	}
-	if ip := net.ParseIP(host); ip != nil {
+	if ip, perr := netip.ParseAddr(host); perr == nil {
+		if isBlockedRPCIP(ip) {
+			return nil, fmt.Errorf("blocked RPC IP %s", ip.String())
+		}
 		return d.DialContext(ctx, network, addr) // literal address, nothing to resolve
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -440,6 +535,9 @@ func (c *rpcClient) dialFamily(ctx context.Context, d *net.Dialer, network, addr
 	}
 	var lastErr error
 	for _, ip := range ips {
+		if isBlockedRPCIP(ip) {
+			return nil, fmt.Errorf("blocked resolved RPC IP %s for %s", ip.String(), host)
+		}
 		isV6 := ip.Is6() && !ip.Is4In6()
 		if isV6 != wantV6 {
 			continue
@@ -469,8 +567,6 @@ func (c *rpcClient) dialNAT64(ctx context.Context, d *net.Dialer, addr string) (
 	if err != nil {
 		return nil, err
 	}
-	// Try every configured prefix, in order. Within a prefix, try every
-	// candidate address before moving on.
 	synth := func(v4 netip.Addr) []string {
 		out := make([]string, 0, len(c.cfg.nat64Prefixes))
 		for _, pfx := range c.cfg.nat64Prefixes {
@@ -502,6 +598,9 @@ func (c *rpcClient) dialNAT64(ctx context.Context, d *net.Dialer, addr string) (
 
 	// Literal address?
 	if ip, perr := netip.ParseAddr(host); perr == nil {
+		if isBlockedRPCIP(ip) {
+			return nil, fmt.Errorf("blocked RPC IP %s", ip.String())
+		}
 		if ip.Is4() || ip.Is4In6() {
 			return dialCandidates(synth(ip), true)
 		}
@@ -511,6 +610,11 @@ func (c *rpcClient) dialNAT64(ctx context.Context, d *net.Dialer, addr string) (
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, fmt.Errorf("dns lookup %s: %w", host, err)
+	}
+	for _, ip := range ips {
+		if isBlockedRPCIP(ip) {
+			return nil, fmt.Errorf("blocked resolved RPC IP %s for %s", ip.String(), host)
+		}
 	}
 	// 1) A native AAAA record always beats translation.
 	for _, ip := range ips {

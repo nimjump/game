@@ -67,8 +67,11 @@ func VerifyAppSignature(path, tsStr, sigHex string) AppSigResult {
 	mac.Write([]byte(path))
 	mac.Write([]byte(":"))
 	mac.Write([]byte(tsStr))
-	expected := hex.EncodeToString(mac.Sum(nil))
-	if subtle.ConstantTimeCompare([]byte(expected), []byte(sigHex)) != 1 {
+	var sumBuf [sha256.Size]byte
+	sum := mac.Sum(sumBuf[:0])
+	var expected [sha256.Size * 2]byte
+	hex.Encode(expected[:], sum)
+	if len(sigHex) != len(expected) || subtle.ConstantTimeCompare(expected[:], []byte(sigHex)) != 1 {
 		return AppSigInvalid
 	}
 	now := time.Now().Unix()

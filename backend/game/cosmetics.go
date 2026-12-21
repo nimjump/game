@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"math/big"
 	"strings"
@@ -25,13 +26,14 @@ const (
 	StoreChestCost     = 100
 )
 
-// cosmeticsLocks — per-player mutex serializing all read-modify-write access
-// to PlayerCosmetics and PlayerInventory records.
-var cosmeticsLocks sync.Map // playerID -> *sync.Mutex
+// cosmeticsLocks — fixed-size sharded mutex array serializing read-modify-write
+// access to PlayerCosmetics and PlayerInventory records without unbounded growth.
+var cosmeticsLockShards [256]sync.Mutex
 
 func cosmeticsLock(playerID string) *sync.Mutex {
-	v, _ := cosmeticsLocks.LoadOrStore(playerID, &sync.Mutex{})
-	return v.(*sync.Mutex)
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(playerID))
+	return &cosmeticsLockShards[h.Sum32()&255]
 }
 
 var HeroCatalog = []models.HeroItem{

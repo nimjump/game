@@ -163,6 +163,12 @@ func (s *Server) handleAdminLogin(ctx *fasthttp.RequestCtx) {
 
 // POST /backend/admin/logout
 func (s *Server) handleAdminLogout(ctx *fasthttp.RequestCtx) {
+	origin := string(ctx.Request.Header.Peek("Origin"))
+	if origin == "" || !IsAllowedRequestOrigin(ctx, origin) {
+		ctx.SetStatusCode(403)
+		writeJSON(ctx, 403, map[string]any{"error": "csrf_origin_required"})
+		return
+	}
 	token := string(ctx.Request.Header.Cookie(adminCookieName))
 	s.Store.DeleteAdminSession(token)
 	clearAdminCookie(ctx)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,12 +170,14 @@ func (s *Store) ListAllNicknames() ([]*models.PlayerNickname, error) {
 		return nil
 	})
 	// Sort newest first
-	for i := 0; i < len(results)-1; i++ {
-		for j := i + 1; j < len(results); j++ {
-			if results[j].SetAt > results[i].SetAt {
-				results[i], results[j] = results[j], results[i]
-			}
+	slices.SortFunc(results, func(a, b *models.PlayerNickname) int {
+		if a.SetAt > b.SetAt {
+			return -1
 		}
-	}
+		if a.SetAt < b.SetAt {
+			return 1
+		}
+		return 0
+	})
 	return results, err
 }

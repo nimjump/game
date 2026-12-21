@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +104,15 @@ func (s *Store) GetNimiqConfig() models.NimiqConfig {
 // builds bake this to true so the Cloudflare Worker endpoint can't be
 // hijacked by a stale admin-panel setting.
 func (s *Store) GetNimiqConfigEx() (models.NimiqConfig, string) {
+	s.nimiqCfgMu.RLock()
+	if s.nimiqCfgLoaded {
+		cfg := s.nimiqCfgVal
+		src := s.nimiqCfgSource
+		s.nimiqCfgMu.RUnlock()
+		return cfg, src
+	}
+	s.nimiqCfgMu.RUnlock()
+
 	envRPC := strings.TrimSpace(os.Getenv("NIMIQ_RPC_URL"))
 	cfg := models.NimiqConfig{
 		RPCURL:              getEnv("NIMIQ_RPC_URL", "https://rpc.nimiqwatch.com"),
@@ -159,6 +169,12 @@ func (s *Store) GetNimiqConfigEx() (models.NimiqConfig, string) {
 			cfg.LowBalanceThreshold = dbCfg.LowBalanceThreshold
 		}
 	}
+
+	s.nimiqCfgMu.Lock()
+	s.nimiqCfgVal = cfg
+	s.nimiqCfgSource = source
+	s.nimiqCfgLoaded = true
+	s.nimiqCfgMu.Unlock()
 	return cfg, source
 }
 
@@ -201,6 +217,11 @@ func (s *Store) ClearStoredRPCURL() (string, error) {
 	err = s.db.Update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(keyNimiqConfig), data)
 	})
+	if err == nil {
+		s.nimiqCfgMu.Lock()
+		s.nimiqCfgLoaded = false
+		s.nimiqCfgMu.Unlock()
+	}
 	return removed, err
 }
 
@@ -209,9 +230,15 @@ func (s *Store) SaveNimiqConfig(cfg models.NimiqConfig) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(txn *badger.Txn) error {
+	if err := s.db.Update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(keyNimiqConfig), data)
-	})
+	}); err != nil {
+		return err
+	}
+	s.nimiqCfgMu.Lock()
+	s.nimiqCfgLoaded = false
+	s.nimiqCfgMu.Unlock()
+	return nil
 }
 
 func getEnv(key, fallback string) string {
@@ -434,13 +461,15 @@ func (s *Store) ListRewardsByPlayer(playerID string, limit int) ([]models.Pendin
 		}
 	}
 	// sort newest first (CreatedAt desc)
-	for i := 0; i < len(out)-1; i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j].CreatedAt > out[i].CreatedAt {
-				out[i], out[j] = out[j], out[i]
-			}
+	slices.SortFunc(out, func(a, b models.PendingReward) int {
+		if a.CreatedAt > b.CreatedAt {
+			return -1
 		}
-	}
+		if a.CreatedAt < b.CreatedAt {
+			return 1
+		}
+		return 0
+	})
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}

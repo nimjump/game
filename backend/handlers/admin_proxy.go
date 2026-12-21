@@ -64,6 +64,44 @@ func adminProxyTarget() string {
 	return strings.TrimSuffix(t, "/")
 }
 
+var hopByHopHeaders = []string{
+	"Connection",
+	"Keep-Alive",
+	"Proxy-Authenticate",
+	"Proxy-Authorization",
+	"Proxy-Connection",
+	"TE",
+	"Trailers",
+	"Transfer-Encoding",
+	"Upgrade",
+}
+
+func stripHopByHopReqHeaders(h *fasthttp.RequestHeader) {
+	if conn := string(h.Peek("Connection")); conn != "" {
+		for _, field := range strings.Split(conn, ",") {
+			if name := strings.TrimSpace(field); name != "" {
+				h.Del(name)
+			}
+		}
+	}
+	for _, name := range hopByHopHeaders {
+		h.Del(name)
+	}
+}
+
+func stripHopByHopRespHeaders(h *fasthttp.ResponseHeader) {
+	if conn := string(h.Peek("Connection")); conn != "" {
+		for _, field := range strings.Split(conn, ",") {
+			if name := strings.TrimSpace(field); name != "" {
+				h.Del(name)
+			}
+		}
+	}
+	for _, name := range hopByHopHeaders {
+		h.Del(name)
+	}
+}
+
 // handleAdminProxy — forwards the request as-is (method, headers, body) to
 // the Next.js admin app and streams the response back.
 func (s *Server) handleAdminProxy(ctx *fasthttp.RequestCtx) {
@@ -75,8 +113,8 @@ func (s *Server) handleAdminProxy(ctx *fasthttp.RequestCtx) {
 	defer fasthttp.ReleaseResponse(resp)
 
 	ctx.Request.Header.CopyTo(&req.Header)
+	stripHopByHopReqHeaders(&req.Header)
 	req.Header.SetMethod(string(ctx.Method()))
-	req.Header.Del("Connection")
 	req.SetRequestURI(target)
 	req.SetBody(ctx.PostBody())
 
@@ -89,7 +127,7 @@ func (s *Server) handleAdminProxy(ctx *fasthttp.RequestCtx) {
 	}
 
 	resp.Header.CopyTo(&ctx.Response.Header)
-	ctx.Response.Header.Del("Connection")
+	stripHopByHopRespHeaders(&ctx.Response.Header)
 	ctx.SetStatusCode(resp.StatusCode())
 	ctx.SetBody(resp.Body())
 }

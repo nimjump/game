@@ -35,6 +35,11 @@ func generateAdminSessionToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+const (
+	adminSessionRefreshInterval = 10 * time.Minute
+	maxAdminSessionCache        = 1024
+)
+
 // CreateAdminSession — call after a successful login. Returns the token to
 // put in the cookie.
 func (s *Store) CreateAdminSession() (string, error) {
@@ -42,7 +47,8 @@ func (s *Store) CreateAdminSession() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(adminSessionRecord{CreatedAt: time.Now().Unix()})
+	now := time.Now().Unix()
+	data, err := json.Marshal(adminSessionRecord{CreatedAt: now})
 	if err != nil {
 		return "", err
 	}
@@ -52,11 +58,18 @@ func (s *Store) CreateAdminSession() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.adminSessMu.Lock()
+	if len(s.adminSessSeen) >= maxAdminSessionCache {
+		s.adminSessSeen = make(map[string]int64)
+	}
+	s.adminSessSeen[token] = now
+	s.adminSessMu.Unlock()
 	return token, nil
 }
 
 // ValidAdminSession — does this token correspond to a live session? If so,
-// its TTL is refreshed (sliding expiry).
+// its TTL is refreshed (sliding expiry) at most once every 10 minutes to
+// avoid synchronous disk fsync writes on every admin poll.
 func (s *Store) ValidAdminSession(token string) bool {
 	if token == "" {
 		return false
@@ -75,9 +88,25 @@ func (s *Store) ValidAdminSession(token string) bool {
 	if err != nil {
 		return false
 	}
-	_ = s.db.Update(func(txn *badger.Txn) error {
-		return txn.SetEntry(badger.NewEntry(adminSessionKey(token), data).WithTTL(AdminSessionTTL))
-	})
+
+	now := time.Now().Unix()
+	shouldRefresh := false
+	s.adminSessMu.Lock()
+	lastSeen, ok := s.adminSessSeen[token]
+	if !ok || now-lastSeen >= int64(adminSessionRefreshInterval.Seconds()) {
+		shouldRefresh = true
+		if len(s.adminSessSeen) >= maxAdminSessionCache {
+			s.adminSessSeen = make(map[string]int64)
+		}
+		s.adminSessSeen[token] = now
+	}
+	s.adminSessMu.Unlock()
+
+	if shouldRefresh {
+		_ = s.db.Update(func(txn *badger.Txn) error {
+			return txn.SetEntry(badger.NewEntry(adminSessionKey(token), data).WithTTL(AdminSessionTTL))
+		})
+	}
 	return true
 }
 
@@ -86,6 +115,9 @@ func (s *Store) DeleteAdminSession(token string) {
 	if token == "" {
 		return
 	}
+	s.adminSessMu.Lock()
+	delete(s.adminSessSeen, token)
+	s.adminSessMu.Unlock()
 	_ = s.db.Update(func(txn *badger.Txn) error {
 		return txn.Delete(adminSessionKey(token))
 	})

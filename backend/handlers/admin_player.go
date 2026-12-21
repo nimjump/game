@@ -6,8 +6,10 @@ package handlers
 // PATCH  /backend/admin/session/{session_id}        — change session state
 
 import (
+	"cmp"
 	"encoding/json"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,9 +42,19 @@ func (s *Server) handleAdminPlayer(ctx *fasthttp.RequestCtx) {
 		playerID = pid
 	}
 
+	var allSessions []game.SessionSummary
+	allLoaded := false
+	getAllSessions := func() []game.SessionSummary {
+		if !allLoaded {
+			allSessions = s.Store.ListSummaries(false, 0)
+			allLoaded = true
+		}
+		return allSessions
+	}
+
 	// 2. Wallet address / player_id prefix scan
 	if playerID == "" {
-		all := s.Store.List(false, 0)
+		all := getAllSessions()
 		qlo := strings.ToLower(q)
 		for _, sess := range all {
 			if strings.ToLower(sess.PlayerID) == qlo ||
@@ -56,7 +68,7 @@ func (s *Server) handleAdminPlayer(ctx *fasthttp.RequestCtx) {
 	// 3. Nickname prefix scan (e.g. "rab" matches "rabbit")
 	if playerID == "" {
 		qlo := strings.ToLower(q)
-		all := s.Store.List(false, 0)
+		all := getAllSessions()
 		seen := map[string]bool{}
 		for _, sess := range all {
 			if seen[sess.PlayerID] { continue }
@@ -84,7 +96,7 @@ func (s *Server) handleAdminPlayer(ctx *fasthttp.RequestCtx) {
 	}
 
 	// ── Sessions ──────────────────────────────────────────────────────────────
-	allSessions := s.Store.List(false, 0)
+	allSessions = getAllSessions()
 	type sessionOut struct {
 		SessionID   string `json:"session_id"`
 		State       string `json:"state"`
@@ -118,17 +130,13 @@ func (s *Server) handleAdminPlayer(ctx *fasthttp.RequestCtx) {
 			Reason:      sess.Reason,
 			ReplayError: sess.ReplayError,
 			SubmittedAt: sess.SubmittedAt,
-			HasLog:      sess.Log != "",
+			HasLog:      bool(sess.HasLog),
 		})
 	}
 	// Sort newest first
-	for i := 0; i < len(sessions)-1; i++ {
-		for j := i + 1; j < len(sessions); j++ {
-			if sessions[j].SubmittedAt > sessions[i].SubmittedAt {
-				sessions[i], sessions[j] = sessions[j], sessions[i]
-			}
-		}
-	}
+	slices.SortFunc(sessions, func(a, b sessionOut) int {
+		return cmp.Compare(b.SubmittedAt, a.SubmittedAt)
+	})
 	recent := sessions
 	if len(recent) > 20 { recent = recent[:20] }
 
@@ -301,7 +309,7 @@ func (s *Server) handleAdminSessionPatch(ctx *fasthttp.RequestCtx) {
 		if err := s.Store.Save(sess); err != nil {
 			writeErr(ctx, 500, "save_error"); return
 		}
-		log.Printf("[ADMIN_SESSION] unflag session=%s", sessionID[:8])
+		log.Printf("[ADMIN_SESSION] unflag session=%s", sessionID[:min8(sessionID)])
 		writeJSON(ctx, 200, map[string]any{
 			"ok": true, "action": "unflag",
 			"session_id": sessionID, "state": string(sess.State),
@@ -320,7 +328,7 @@ func (s *Server) handleAdminSessionPatch(ctx *fasthttp.RequestCtx) {
 			} else {
 				// Sim failed: trust client score with admin override
 				sess.ServerScore = sess.ClientScore
-				log.Printf("[ADMIN_SESSION] approve sim failed, using client_score=%d session=%s", sess.ClientScore, sessionID[:8])
+				log.Printf("[ADMIN_SESSION] approve sim failed, using client_score=%d session=%s", sess.ClientScore, sessionID[:min8(sessionID)])
 			}
 		} else {
 			sess.ServerScore = sess.ClientScore
@@ -331,7 +339,7 @@ func (s *Server) handleAdminSessionPatch(ctx *fasthttp.RequestCtx) {
 		if err := s.Store.Save(sess); err != nil {
 			writeErr(ctx, 500, "save_error"); return
 		}
-		log.Printf("[ADMIN_SESSION] approve session=%s server_score=%d", sessionID[:8], sess.ServerScore)
+		log.Printf("[ADMIN_SESSION] approve session=%s server_score=%d", sessionID[:min8(sessionID)], sess.ServerScore)
 		writeJSON(ctx, 200, map[string]any{
 			"ok": true, "action": "approve",
 			"session_id": sessionID, "server_score": sess.ServerScore,
@@ -347,7 +355,7 @@ func (s *Server) handleAdminSessionPatch(ctx *fasthttp.RequestCtx) {
 		if err := s.Store.Save(sess); err != nil {
 			writeErr(ctx, 500, "save_error"); return
 		}
-		log.Printf("[ADMIN_SESSION] reject session=%s reason=%s", sessionID[:8], reason)
+		log.Printf("[ADMIN_SESSION] reject session=%s reason=%s", sessionID[:min8(sessionID)], reason)
 		writeJSON(ctx, 200, map[string]any{
 			"ok": true, "action": "reject",
 			"session_id": sessionID, "reason": reason,
@@ -363,7 +371,8 @@ func (s *Server) handleAdminSessionPatch(ctx *fasthttp.RequestCtx) {
 			sess.ReplayError = simErr.Error()
 			sess.State       = models.StateReplayFailed
 			_ = s.Store.Save(sess)
-			writeErr(ctx, 500, "sim_error: "+simErr.Error())
+			log.Printf("[ADMIN_SESSION] retry sim_error session=%s err=%v", sessionID[:min8(sessionID)], simErr)
+			writeErr(ctx, 500, "sim_error")
 			return
 		}
 		simFlagged, simReason := game.ParseFlagReason(sess.ClientScore, result.ServerScore, 0.05)
@@ -381,7 +390,7 @@ func (s *Server) handleAdminSessionPatch(ctx *fasthttp.RequestCtx) {
 			sess.State   = models.StateCompleted
 		}
 		_ = s.Store.Save(sess)
-		log.Printf("[ADMIN_SESSION] retry session=%s server_score=%d flagged=%v", sessionID[:8], result.ServerScore, simFlagged)
+		log.Printf("[ADMIN_SESSION] retry session=%s server_score=%d flagged=%v", sessionID[:min8(sessionID)], result.ServerScore, simFlagged)
 		writeJSON(ctx, 200, map[string]any{
 			"ok": true, "action": "retry",
 			"session_id":   sessionID,

@@ -342,13 +342,31 @@ func (s *Store) SaveProgress(p *models.PlayerQuestProgress) error {
 }
 
 func (s *Store) UpdateQuestProgressFromReplay(playerID string, result *GodotReplayResult, quests []models.Quest) {
-	if playerID == "" || !result.QuestHasResult {
+	if playerID == "" || result == nil || !result.QuestHasResult {
 		return
 	}
 	day := today()
+	bossReward := s.BossBountyRewardNIM()
+	dirty := make([]*models.PlayerQuestProgress, 0, len(quests))
+
+	// Batch read existing progress records in a single view transaction.
+	existingByID := make(map[string]*models.PlayerQuestProgress, len(quests))
+	_ = s.db.View(func(txn *badger.Txn) error {
+		for _, q := range quests {
+			item, err := txn.Get(questProgressKey(playerID, q.ID))
+			if err != nil {
+				continue
+			}
+			var p models.PlayerQuestProgress
+			if verr := item.Value(func(v []byte) error { return json.Unmarshal(v, &p) }); verr == nil {
+				existingByID[q.ID] = &p
+			}
+		}
+		return nil
+	})
 
 	for _, q := range quests {
-		prog, _ := s.GetProgress(playerID, q.ID)
+		prog := existingByID[q.ID]
 		if prog == nil {
 			rc := q.RewardChests
 			if rc <= 0 {
@@ -371,7 +389,7 @@ func (s *Store) UpdateQuestProgressFromReplay(playerID string, result *GodotRepl
 			continue
 		}
 		if q.IsBossBounty || q.Type == models.QuestBossBounty {
-			prog.RewardNIM = s.BossBountyRewardNIM()
+			prog.RewardNIM = bossReward
 		}
 
 		var newProgress int
@@ -486,9 +504,26 @@ func (s *Store) UpdateQuestProgressFromReplay(playerID string, result *GodotRepl
 			log.Printf("[QUEST_PROGRESS] player=%s quest=%s(%s) COMPLETED (%d/%d)",
 				playerID[:min8s(playerID)], q.ID, q.Type, prog.Progress, prog.Target)
 		}
-		if err := s.SaveProgress(prog); err != nil {
-			log.Printf("[QUEST_PROGRESS] save error player=%s quest=%s: %v", playerID[:min8s(playerID)], q.ID, err)
+		dirty = append(dirty, prog)
+	}
+
+	if len(dirty) == 0 {
+		return
+	}
+	const ttl = 48 * time.Hour
+	if err := s.db.Update(func(txn *badger.Txn) error {
+		for _, prog := range dirty {
+			data, err := json.Marshal(prog)
+			if err != nil {
+				return err
+			}
+			if err := txn.SetEntry(badger.NewEntry(questProgressKey(prog.PlayerID, prog.QuestID), data).WithTTL(ttl)); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		log.Printf("[QUEST_PROGRESS] batch save error player=%s: %v", playerID[:min8s(playerID)], err)
 	}
 }
 

@@ -68,7 +68,7 @@ func (s *Server) handleAdminGoldenSave(ctx *fasthttp.RequestCtx) {
 	}
 	label := req.Label
 	if label == "" {
-		label = "session " + req.SessionID[:8]
+		label = "session " + req.SessionID[:min8(req.SessionID)]
 	}
 	g := game.GoldenReplay{
 		Label:         label,
@@ -81,10 +81,11 @@ func (s *Server) handleAdminGoldenSave(ctx *fasthttp.RequestCtx) {
 		ExpectedTicks: sess.Ticks,
 	}
 	if err := s.Store.SaveGoldenReplay(g); err != nil {
-		writeErr(ctx, 500, "save_failed: "+err.Error())
+		log.Printf("[GOLDEN_REPLAY] save failed session=%s err=%v", req.SessionID[:min8(req.SessionID)], err)
+		writeErr(ctx, 500, "save_failed")
 		return
 	}
-	log.Printf("[GOLDEN_REPLAY] pinned session=%s label=%q expected_score=%d", req.SessionID[:8], label, sess.ServerScore)
+	log.Printf("[GOLDEN_REPLAY] pinned session=%s label=%q expected_score=%d", req.SessionID[:min8(req.SessionID)], label, sess.ServerScore)
 	writeJSON(ctx, 200, map[string]any{"ok": true})
 }
 
@@ -98,7 +99,8 @@ func (s *Server) handleAdminGoldenDelete(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	if err := s.Store.DeleteGoldenReplay(req.ID); err != nil {
-		writeErr(ctx, 500, "delete_failed: "+err.Error())
+		log.Printf("[GOLDEN_REPLAY] delete failed id=%s err=%v", req.ID, err)
+		writeErr(ctx, 500, "delete_failed")
 		return
 	}
 	writeJSON(ctx, 200, map[string]any{"ok": true})

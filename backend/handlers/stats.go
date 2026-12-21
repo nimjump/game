@@ -9,7 +9,9 @@ package handlers
 //   GET  /bj/stats/periods           → aktif günlük/haftalık period key'leri
 
 import (
+	"cmp"
 	"log"
+	"slices"
 	"strconv"
 	"time"
 
@@ -50,7 +52,7 @@ func (s *Server) handleStats(ctx *fasthttp.RequestCtx) {
 	}
 
 	// ── Session istatistikleri ────────────────────────────────────────────────
-	sessions := s.Store.List(false, 0)
+	sessions := s.Store.ListSummaries(false, 0)
 	var bestScore, totalGames, totalTicks, totalKills, totalPlatforms int
 	var lastPlayedAt int64
 	var bestSessionID string
@@ -98,13 +100,9 @@ func (s *Server) handleStats(ctx *fasthttp.RequestCtx) {
 		})
 	}
 	// En yeni oyun en üstte — submitted_at desc
-	for i := 0; i < len(recentGames)-1; i++ {
-		for j := i + 1; j < len(recentGames); j++ {
-			if recentGames[j].SubmittedAt > recentGames[i].SubmittedAt {
-				recentGames[i], recentGames[j] = recentGames[j], recentGames[i]
-			}
-		}
-	}
+	slices.SortFunc(recentGames, func(a, b recentGame) int {
+		return cmp.Compare(b.SubmittedAt, a.SubmittedAt)
+	})
 	// FIX: 10 → 5. "Recent games" artık sadece en yeni 5 oyunu döndürüyor.
 	if len(recentGames) > 5 {
 		recentGames = recentGames[:5]
@@ -291,6 +289,7 @@ func (s *Server) handleLeaderboard(ctx *fasthttp.RequestCtx) {
 		"offset":      offset,
 		"count":       len(entries),
 		"enabled":     enabled,
+		"league":      s.Store.GetWeeklyLeagueStatus(selfPlayerID),
 	})
 }
 

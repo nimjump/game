@@ -34,6 +34,23 @@ const (
 	r2EmptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 )
 
+var (
+	r2Transport = &http.Transport{
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	r2LongClient = &http.Client{
+		Transport: r2Transport,
+		Timeout:   5 * time.Minute,
+	}
+	r2ShortClient = &http.Client{
+		Transport: r2Transport,
+		Timeout:   30 * time.Second,
+	}
+)
+
 type r2Config struct {
 	accountID string
 	accessKey string
@@ -195,8 +212,7 @@ func r2PutObject(cfg r2Config, key string, body io.Reader, size int64, contentTy
 	}
 	r2Sign(cfg, req, "UNSIGNED-PAYLOAD")
 
-	client := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Do(req)
+	resp, err := r2LongClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("r2 put request failed: %w", err)
 	}
@@ -220,8 +236,7 @@ func r2GetObject(cfg r2Config, key string) (io.ReadCloser, error) {
 	}
 	r2Sign(cfg, req, r2EmptyPayloadHash)
 
-	client := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Do(req)
+	resp, err := r2LongClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("r2 get request failed: %w", err)
 	}
@@ -240,8 +255,7 @@ func r2DeleteObject(cfg r2Config, key string) error {
 	}
 	r2Sign(cfg, req, r2EmptyPayloadHash)
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := r2ShortClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("r2 delete request failed: %w", err)
 	}
@@ -296,8 +310,7 @@ func r2ListObjects(cfg r2Config, prefix string) ([]r2Object, error) {
 		req.URL.RawQuery = q.Encode()
 		r2Sign(cfg, req, r2EmptyPayloadHash)
 
-		client := &http.Client{Timeout: 30 * time.Second}
-		resp, err := client.Do(req)
+		resp, err := r2ShortClient.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("r2 list request failed: %w", err)
 		}

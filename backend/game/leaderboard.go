@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,6 +38,14 @@ var utc3 = UTC3
 // ── Config ────────────────────────────────────────────────────────────────────
 
 func (s *Store) GetLeaderboardConfig() (models.LeaderboardConfig, error) {
+	s.lbCfgMu.RLock()
+	if s.lbCfgLoaded {
+		cfg := s.lbCfgVal
+		s.lbCfgMu.RUnlock()
+		return cfg, nil
+	}
+	s.lbCfgMu.RUnlock()
+
 	cfg := models.DefaultLeaderboardConfig()
 	err := s.db.View(func(txn *badger.Txn) error {
 		item, err := txn.Get([]byte(keyLBConfig))
@@ -49,7 +57,17 @@ func (s *Store) GetLeaderboardConfig() (models.LeaderboardConfig, error) {
 		})
 	})
 	if err == badger.ErrKeyNotFound {
+		s.lbCfgMu.Lock()
+		s.lbCfgVal = cfg
+		s.lbCfgLoaded = true
+		s.lbCfgMu.Unlock()
 		return cfg, nil // return defaults
+	}
+	if err == nil {
+		s.lbCfgMu.Lock()
+		s.lbCfgVal = cfg
+		s.lbCfgLoaded = true
+		s.lbCfgMu.Unlock()
 	}
 	return cfg, err
 }
@@ -59,9 +77,16 @@ func (s *Store) SaveLeaderboardConfig(cfg models.LeaderboardConfig) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(txn *badger.Txn) error {
+	if err := s.db.Update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(keyLBConfig), data)
-	})
+	}); err != nil {
+		return err
+	}
+	s.lbCfgMu.Lock()
+	s.lbCfgVal = cfg
+	s.lbCfgLoaded = true
+	s.lbCfgMu.Unlock()
+	return nil
 }
 
 // ── Admin reset ───────────────────────────────────────────────────────────────
@@ -129,6 +154,9 @@ func (s *Store) SetLeaderboardReset(periodType string) (string, error) {
 		}
 		return nil
 	})
+	if err == nil {
+		s.invalidateLeaderboardCache()
+	}
 	return period, err
 }
 
@@ -275,30 +303,49 @@ func (s *Store) GetLeaderboard(periodType, period string, limit int) ([]LBEntry,
 // GetLeaderboardPaged (flagged/unverified/pending sessions excluded, one
 // best score per player) so ranks always agree with the real leaderboard.
 // len(map) is also the total number of ranked players for that period.
-func (s *Store) RankMapForPeriod(periodType, period string) map[string]int {
-	all := s.List(false, 0)
+const lbCacheTTL = 3 * time.Second
 
+func (s *Store) invalidateLeaderboardCache() {
+	s.lbCacheMu.Lock()
+	s.lbCache = make(map[string]lbCacheEntry)
+	s.lbCacheMu.Unlock()
+}
+
+func resolveLeaderboardPeriod(periodType, period string) string {
+	if periodType == "alltime" {
+		return "alltime"
+	}
+	switch period {
+	case "", "daily", "weekly", "alltime":
+		daily, weekly := CurrentPeriods()
+		if periodType == "weekly" {
+			return weekly
+		}
+		return daily
+	}
+	return period
+}
+
+func (s *Store) getRankedLeaderboardSummaries(periodType, period string) []SessionSummary {
+	resolved := resolveLeaderboardPeriod(periodType, period)
+	cacheKey := periodType + "|" + resolved
+	now := time.Now()
+
+	s.lbCacheMu.RLock()
+	if entry, ok := s.lbCache[cacheKey]; ok && now.Sub(entry.cachedAt) < lbCacheTTL {
+		ranked := entry.ranked
+		s.lbCacheMu.RUnlock()
+		return ranked
+	}
+	s.lbCacheMu.RUnlock()
+
+	all := s.ListSummaries(false, 0)
 	startTs, endTs := s.periodBoundsForType(periodType, period)
 
-	best := map[string]models.Session{}
+	best := make(map[string]SessionSummary, len(all))
 	for _, sess := range all {
-		// BUG FIX ("lider tablosuda ... asla düşürülmez"): this used to also
-		// skip sess.Flagged==true here. That flag covers two very different
-		// cases that both happened to set the same bool: (a) real pre-replay
-		// anti-cheat catches (impossible input timing/deltas) — those never
-		// reach the replay-sim step at all, so ServerScore stays 0 and
-		// they're excluded below regardless, independent of this Flagged
-		// check; (b) a session whose replay WAS successfully re-simulated by
-		// the server (ServerScore > 0, a real trusted result) but whose
-		// CLIENT-reported score didn't exactly match it — with the
-		// score-mismatch tolerance admin-configured to 0% by default (see
-		// AppConfig.ScoreMismatchTolerancePercent), even a single point of
-		// web/native platform rounding/determinism noise flips this. Per the
-		// same rule already applied everywhere else (the STORED score is
-		// always result.ServerScore, flagging never changes what's recorded
-		// — see server.go's replay-sim goroutine), a flag is for admin
-		// visibility only and must never silently exclude a legitimately
-		// server-verified score from the leaderboard/rank map.
+		// ServerScore <= 0 (never verified / real anti-cheat catch) excludes an entry;
+		// Flagged score-mismatch with ServerScore > 0 stays eligible for verified rankings.
 		if sess.ServerScore <= 0 {
 			continue
 		}
@@ -314,14 +361,65 @@ func (s *Store) RankMapForPeriod(periodType, period string) map[string]int {
 		}
 	}
 
-	entries := make([]models.Session, 0, len(best))
+	entries := make([]SessionSummary, 0, len(best))
 	for _, sess := range best {
 		entries = append(entries, sess)
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].ServerScore > entries[j].ServerScore
+	slices.SortFunc(entries, func(a, b SessionSummary) int {
+		if a.ServerScore > b.ServerScore {
+			return -1
+		}
+		if a.ServerScore < b.ServerScore {
+			return 1
+		}
+		return 0
 	})
 
+	s.lbCacheMu.Lock()
+	if s.lbCache == nil || len(s.lbCache) >= 32 {
+		s.lbCache = make(map[string]lbCacheEntry)
+	}
+	s.lbCache[cacheKey] = lbCacheEntry{
+		ranked:   entries,
+		cachedAt: time.Now(),
+	}
+	s.lbCacheMu.Unlock()
+	return entries
+}
+
+func (s *Store) batchNicknames(playerIDs []string) map[string]string {
+	out := make(map[string]string, len(playerIDs))
+	if len(playerIDs) == 0 {
+		return out
+	}
+	_ = s.db.View(func(txn *badger.Txn) error {
+		for _, pid := range playerIDs {
+			if pid == "" {
+				continue
+			}
+			if _, seen := out[pid]; seen {
+				continue
+			}
+			item, err := txn.Get([]byte(keyNicknamePfx + pid))
+			if err != nil {
+				out[pid] = ""
+				continue
+			}
+			_ = item.Value(func(v []byte) error {
+				var pn models.PlayerNickname
+				if json.Unmarshal(v, &pn) == nil {
+					out[pid] = pn.Nickname
+				}
+				return nil
+			})
+		}
+		return nil
+	})
+	return out
+}
+
+func (s *Store) RankMapForPeriod(periodType, period string) map[string]int {
+	entries := s.getRankedLeaderboardSummaries(periodType, period)
 	ranks := make(map[string]int, len(entries))
 	for i, e := range entries {
 		pid := e.PlayerID
@@ -334,46 +432,10 @@ func (s *Store) RankMapForPeriod(periodType, period string) map[string]int {
 }
 
 func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int, selfPlayerID string) ([]LBEntry, error) {
-	all := s.List(false, 0)
-
-	startTs, endTs := s.periodBoundsForType(periodType, period)
-
-	// Find best score per player
-	best := map[string]models.Session{}
-	for _, sess := range all {
-		// See the identical fix (and full explanation) in RankMapForPeriod
-		// above — a Flagged score-mismatch with a real ServerScore > 0 is a
-		// server-verified result and must not be silently excluded from the
-		// leaderboard; only ServerScore<=0 (never verified / real anti-cheat
-		// catch, which never reaches replay-sim) excludes an entry now.
-		if sess.ServerScore <= 0 {
-			continue
-		}
-		if startTs > 0 && (sess.SubmittedAt < startTs || sess.SubmittedAt >= endTs) {
-			continue
-		}
-		pid := sess.PlayerID
-		if pid == "" {
-			pid = sess.SessionID
-		}
-		if prev, ok := best[pid]; !ok || sess.ServerScore > prev.ServerScore {
-			best[pid] = sess
-		}
-	}
-
-	entries := make([]models.Session, 0, len(best))
-	for _, s := range best {
-		entries = append(entries, s)
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].ServerScore > entries[j].ServerScore
-	})
-
+	entries := s.getRankedLeaderboardSummaries(periodType, period)
 	total := len(entries)
 
-	// Find our own rank (before truncating)
-	selfEntry := LBEntry{}
-	selfFound := false
+	selfIdx := -1
 	if selfPlayerID != "" {
 		for i, e := range entries {
 			pid := e.PlayerID
@@ -381,77 +443,90 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 				pid = e.SessionID
 			}
 			if pid == selfPlayerID {
-				nick := ""
-				if pn, pnerr := s.GetNickname(pid); pnerr == nil && pn != nil && pn.Nickname != "" {
-					nick = pn.Nickname
-				}
-				if nick == "" {
-					nick = e.Nickname
-				}
-				if nick == "" {
-					p := pid
-					if len(p) > 8 {
-						p = p[:8]
-					}
-					nick = p
-				}
-				selfEntry = LBEntry{
-					Rank: i + 1, PlayerID: e.PlayerID, Nickname: nick,
-					ServerScore: e.ServerScore, Char: e.Char,
-					SubmittedAt: e.SubmittedAt, SessionID: e.SessionID, HasReplay: e.Log != "",
-				}
-				selfFound = true
+				selfIdx = i
 				break
 			}
 		}
 	}
-	_ = selfFound
 
-	// Offset + limit uygula
+	var paged []SessionSummary
 	if offset > 0 && offset < len(entries) {
-		entries = entries[offset:]
+		paged = entries[offset:]
 	} else if offset >= len(entries) {
-		entries = nil
+		paged = nil
+	} else {
+		paged = entries
 	}
-	if limit > 0 && len(entries) > limit {
-		entries = entries[:limit]
+	if limit > 0 && len(paged) > limit {
+		paged = paged[:limit]
 	}
 
-	out := make([]LBEntry, len(entries))
-	for i, e := range entries {
+	pidSet := make([]string, 0, len(paged)+1)
+	for _, e := range paged {
 		pid := e.PlayerID
 		if pid == "" {
 			pid = e.SessionID
 		}
-		// Prefer PlayerNickname DB over session nickname
-		nick := ""
-		if pn, pnerr := s.GetNickname(pid); pnerr == nil && pn != nil && pn.Nickname != "" {
-			nick = pn.Nickname
+		pidSet = append(pidSet, pid)
+	}
+	if selfIdx >= 0 {
+		pid := entries[selfIdx].PlayerID
+		if pid == "" {
+			pid = entries[selfIdx].SessionID
 		}
-		if nick == "" {
-			nick = e.Nickname
+		pidSet = append(pidSet, pid)
+	}
+	nickMap := s.batchNicknames(pidSet)
+
+	resolveNick := func(pid, fallbackNick string) string {
+		if n := nickMap[pid]; n != "" {
+			return n
 		}
-		if nick == "" {
-			p := pid
-			if len(p) > 8 {
-				p = p[:8]
-			}
-			nick = p
+		if fallbackNick != "" {
+			return fallbackNick
+		}
+		if len(pid) > 8 {
+			return pid[:8]
+		}
+		return pid
+	}
+
+	out := make([]LBEntry, len(paged))
+	for i, e := range paged {
+		pid := e.PlayerID
+		if pid == "" {
+			pid = e.SessionID
 		}
 		out[i] = LBEntry{
 			Rank:        offset + i + 1,
 			PlayerID:    e.PlayerID,
-			Nickname:    nick,
+			Nickname:    resolveNick(pid, e.Nickname),
 			ServerScore: e.ServerScore,
 			Char:        e.Char,
 			SubmittedAt: e.SubmittedAt,
 			SessionID:   e.SessionID,
-			HasReplay:   e.Log != "",
+			HasReplay:   bool(e.HasLog),
 		}
 	}
 
-	// selfEntry'yi response'a ekle (zaten listede varsa tekrar eklemiyoruz)
-	if selfFound {
+	if selfIdx >= 0 {
+		se := entries[selfIdx]
+		selfEntry := LBEntry{
+			Rank:        selfIdx + 1,
+			PlayerID:    se.PlayerID,
+			Nickname:    resolveNick(func() string {
+				if se.PlayerID != "" {
+					return se.PlayerID
+				}
+				return se.SessionID
+			}(), se.Nickname),
+			ServerScore: se.ServerScore,
+			Char:        se.Char,
+			SubmittedAt: se.SubmittedAt,
+			SessionID:   se.SessionID,
+			HasReplay:   bool(se.HasLog),
+			IsSelf:      true,
+		}
 		inPage := false
 		for _, o := range out {
 			if o.PlayerID == selfEntry.PlayerID {
@@ -460,7 +535,6 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 			}
 		}
 		if !inPage {
-			selfEntry.IsSelf = true
 			out = append(out, selfEntry)
 		}
 	}
@@ -572,9 +646,15 @@ func (s *Store) ListWinners() ([]models.PeriodWinners, error) {
 		return nil
 	})
 
-	// Sort by ClosedAt
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].ClosedAt > out[j].ClosedAt
+	// Sort by ClosedAt desc
+	slices.SortFunc(out, func(a, b models.PeriodWinners) int {
+		if a.ClosedAt > b.ClosedAt {
+			return -1
+		}
+		if a.ClosedAt < b.ClosedAt {
+			return 1
+		}
+		return 0
 	})
 	return out, err
 }

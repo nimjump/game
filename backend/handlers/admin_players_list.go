@@ -20,6 +20,8 @@ package handlers
 //   - daily_cap: how much of today's NIM earn cap they've used
 
 import (
+	"cmp"
+	"slices"
 	"time"
 
 	"github.com/valyala/fasthttp"
@@ -56,7 +58,7 @@ func (s *Server) handleAdminPlayersList(ctx *fasthttp.RequestCtx) {
 		lastSeen int64
 	}
 	statMap := map[string]*playerStat{}
-	allSessions := s.Store.List(false, 0)
+	allSessions := s.Store.ListSummaries(false, 0)
 	for _, sess := range allSessions {
 		if sess.PlayerID == "" {
 			continue
@@ -129,13 +131,12 @@ func (s *Server) handleAdminPlayersList(ctx *fasthttp.RequestCtx) {
 	// Newest-registered first (nickname-less players, registeredAt=0, sort
 	// last) — a stable default order so pagination pages don't shuffle
 	// between requests.
-	for i := 0; i < len(basics)-1; i++ {
-		for j := i + 1; j < len(basics); j++ {
-			if basics[j].registeredAt > basics[i].registeredAt {
-				basics[i], basics[j] = basics[j], basics[i]
-			}
+	slices.SortFunc(basics, func(a, b playerBasic) int {
+		if c := cmp.Compare(b.registeredAt, a.registeredAt); c != 0 {
+			return c
 		}
-	}
+		return cmp.Compare(a.playerID, b.playerID)
+	})
 
 	total := len(basics)
 	limit, offset := queryPage(ctx, 50)

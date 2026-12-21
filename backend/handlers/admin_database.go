@@ -7,9 +7,12 @@ package handlers
 import (
 	"encoding/json"
 	"log"
+	"regexp"
 
 	"github.com/valyala/fasthttp"
 )
+
+var safeArchiveIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // GET /backend/admin/database — key-prefix category counts.
 func (s *Server) handleAdminDatabaseOverview(ctx *fasthttp.RequestCtx) {
@@ -96,8 +99,8 @@ func (s *Server) handleAdminFailedReplayArchiveList(ctx *fasthttp.RequestCtx) {
 // binary debugging).
 func (s *Server) handleAdminFailedReplayArchiveDownload(ctx *fasthttp.RequestCtx) {
 	id, _ := ctx.UserValue("id").(string)
-	if id == "" {
-		writeErr(ctx, 400, "missing_id")
+	if !safeArchiveIDRe.MatchString(id) {
+		writeErr(ctx, 400, "invalid_id")
 		return
 	}
 	entry, err := s.Store.GetFailedReplay(id)

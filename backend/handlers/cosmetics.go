@@ -12,6 +12,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"log"
 
 	"github.com/valyala/fasthttp"
 
@@ -100,7 +101,8 @@ func (s *Server) handleChestsOpen(ctx *fasthttp.RequestCtx) {
 			writeErr(ctx, 400, "no_chests_available")
 			return
 		}
-		writeErr(ctx, 500, err.Error())
+		log.Printf("[CHEST] open error player=%s err=%v", playerID[:min8(playerID)], err)
+		writeErr(ctx, 500, "open_chest_failed")
 		return
 	}
 	writeJSON(ctx, 200, map[string]any{
@@ -119,11 +121,13 @@ func (s *Server) handleStoreBuyChest(ctx *fasthttp.RequestCtx) {
 	}
 	_, err := s.Store.SpendCoinsAndAddChest(playerID, game.StoreChestCost, 1)
 	if err != nil {
-		if err.Error() == "insufficient_coins" {
-			writeErr(ctx, 400, "insufficient_coins")
-			return
+		switch err.Error() {
+		case "insufficient_coins", "auth_required", "invalid_amount":
+			writeErr(ctx, 400, err.Error())
+		default:
+			log.Printf("[STORE] buy-chest error player=%s err=%v", playerID[:min8(playerID)], err)
+			writeErr(ctx, 500, "buy_chest_failed")
 		}
-		writeErr(ctx, 400, err.Error())
 		return
 	}
 	writeJSON(ctx, 200, map[string]any{
@@ -149,11 +153,15 @@ func (s *Server) handleCharacterSelect(ctx *fasthttp.RequestCtx) {
 	}
 	inv, err := s.Store.SelectCharacter(playerID, req.CharIdx)
 	if err != nil {
-		if err.Error() == "character_locked" {
+		switch err.Error() {
+		case "character_locked":
 			writeErr(ctx, 403, "character_locked")
-			return
+		case "unknown_character":
+			writeErr(ctx, 400, "unknown_character")
+		default:
+			log.Printf("[COSMETICS] select char error player=%s err=%v", playerID[:min8(playerID)], err)
+			writeErr(ctx, 500, "select_character_failed")
 		}
-		writeErr(ctx, 400, err.Error())
 		return
 	}
 	writeJSON(ctx, 200, map[string]any{
@@ -180,7 +188,13 @@ func (s *Server) handleCosmeticsEquip(ctx *fasthttp.RequestCtx) {
 	}
 	pc, err := s.Store.EquipCosmetic(playerID, req.Slot, req.ItemID)
 	if err != nil {
-		writeErr(ctx, 400, err.Error())
+		switch err.Error() {
+		case "invalid_slot", "unknown_item", "slot_mismatch", "not_owned":
+			writeErr(ctx, 400, err.Error())
+		default:
+			log.Printf("[COSMETICS] equip error player=%s err=%v", playerID[:min8(playerID)], err)
+			writeErr(ctx, 500, "equip_failed")
+		}
 		return
 	}
 	writeJSON(ctx, 200, map[string]any{

@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"log"
+
 	"github.com/valyala/fasthttp"
 
 	"nimjump-backend/game"
@@ -13,7 +15,8 @@ import (
 func (s *Server) handleAdminDeterminismLint(ctx *fasthttp.RequestCtx) {
 	findings, err := game.RunDeterminismLint()
 	if err != nil {
-		writeErr(ctx, 500, "lint_failed: "+err.Error())
+		log.Printf("[DETERMINISM_LINT] scan failed: %v", err)
+		writeErr(ctx, 500, "lint_failed")
 		return
 	}
 	warn := 0

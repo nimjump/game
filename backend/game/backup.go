@@ -5,7 +5,8 @@ import (
 	"io"
 	"log"
 	"os"
-	"sort"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,24 @@ const (
 	defaultBackupRetentionCount = 28
 	backupObjectPrefix          = "backups/"
 )
+
+var validBackupFilenameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.badgerbak$`)
+
+// ValidateBackupKey ensures an R2 snapshot key stays strictly within backups/
+// and has a safe .badgerbak filename without traversal or nested path segments.
+func ValidateBackupKey(key string) error {
+	if !strings.HasPrefix(key, backupObjectPrefix) {
+		return fmt.Errorf("backup key must start with %s", backupObjectPrefix)
+	}
+	if strings.Contains(key, "..") || strings.ContainsAny(key, "\\\x00?#") {
+		return fmt.Errorf("invalid characters in backup key")
+	}
+	name := strings.TrimPrefix(key, backupObjectPrefix)
+	if strings.Contains(name, "/") || !validBackupFilenameRe.MatchString(name) {
+		return fmt.Errorf("invalid backup filename")
+	}
+	return nil
+}
 
 // BackupStatus is a snapshot of the last backup attempt, surfaced to the
 // admin panel so "is this actually working" is answerable at a glance
@@ -162,7 +181,9 @@ func (s *Store) pruneOldBackups(cfg r2Config) error {
 	if len(objects) <= keep {
 		return nil
 	}
-	sort.Slice(objects, func(i, j int) bool { return objects[i].Key < objects[j].Key })
+	slices.SortFunc(objects, func(a, b r2Object) int {
+		return strings.Compare(a.Key, b.Key)
+	})
 	toDelete := objects[:len(objects)-keep]
 	var errs []string
 	for _, obj := range toDelete {
@@ -201,6 +222,9 @@ func (s *Store) pruneOldBackups(cfg r2Config) error {
 // automatic backup can never tick in the middle of a restore (or vice
 // versa) — both touch the same underlying DB.Backup/DB.Load machinery.
 func (s *Store) RestoreBackup(key string) error {
+	if err := ValidateBackupKey(key); err != nil {
+		return err
+	}
 	cfg, ok := loadR2Config()
 	if !ok {
 		return fmt.Errorf("R2 not configured")
@@ -262,6 +286,7 @@ func (s *Store) RestoreBackup(key string) error {
 		return s.failRestore(fmt.Errorf("Load failed mid-restore — DB may be partially loaded, restore again immediately: %w", err))
 	}
 
+	s.InvalidateAllCaches()
 	log.Printf("[RESTORE] complete — DB restored from %s", key)
 	s.SendTelegramDirect(fmt.Sprintf("✅ NimJump DB restore COMPLETE from snapshot %s.", key))
 	return nil
@@ -338,6 +363,8 @@ func ListBackups() ([]r2Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(objects, func(i, j int) bool { return objects[i].Key > objects[j].Key })
+	slices.SortFunc(objects, func(a, b r2Object) int {
+		return strings.Compare(b.Key, a.Key)
+	})
 	return objects, nil
 }

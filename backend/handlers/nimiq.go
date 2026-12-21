@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"cmp"
 	"encoding/json"
 	"log"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/valyala/fasthttp"
@@ -69,6 +71,16 @@ func (s *Server) handleAdminNimiqConfig(ctx *fasthttp.RequestCtx) {
 			writeErr(ctx, 409, "rpc_url_locked_by_env")
 			return
 		}
+	}
+	if cfg.RPCURL != "" {
+		if err := game.ValidateRPCURL(cfg.RPCURL); err != nil {
+			writeErr(ctx, 400, "invalid_rpc_url")
+			return
+		}
+	}
+	if !isValidFiniteRange(cfg.LowBalanceThreshold, 0, 1_000_000_000) {
+		writeErr(ctx, 400, "invalid_threshold")
+		return
 	}
 	if err := s.Store.SaveNimiqConfig(cfg); err != nil {
 		writeErr(ctx, 500, "save_error")
@@ -161,13 +173,9 @@ func (s *Server) handleRewardHistory(ctx *fasthttp.RequestCtx) {
 		}
 		return r.CreatedAt
 	}
-	for i := 0; i < len(rewards)-1; i++ {
-		for j := i + 1; j < len(rewards); j++ {
-			if rewardSortKey(rewards[j]) > rewardSortKey(rewards[i]) {
-				rewards[i], rewards[j] = rewards[j], rewards[i]
-			}
-		}
-	}
+	slices.SortFunc(rewards, func(a, b models.PendingReward) int {
+		return cmp.Compare(rewardSortKey(b), rewardSortKey(a))
+	})
 
 	if len(rewards) > displayLimit {
 		rewards = rewards[:displayLimit]
@@ -241,7 +249,8 @@ func (s *Server) handleLeaderboardPayWinners(ctx *fasthttp.RequestCtx) {
 	alreadyPaid := s.Store.IsPeriodPaid(req.Period)
 	queued, err := s.Store.PayWinnersForPeriod(req.PeriodType, req.Period)
 	if err != nil {
-		writeErr(ctx, 500, "payout_error: "+err.Error())
+		log.Printf("[LEADERBOARD_PAY] payout error period=%s/%s err=%v", req.PeriodType, req.Period, err)
+		writeErr(ctx, 500, "payout_error")
 		return
 	}
 

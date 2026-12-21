@@ -128,6 +128,11 @@ func (s *Store) NewGuestPlayerID() string {
 	return "guest_" + hex.EncodeToString(b)
 }
 
+const (
+	authSessionCacheTTL = 30 * time.Second
+	maxAuthSessionCache = 16384
+)
+
 func (s *Store) CreateSession(playerID, nimiqAddress, deviceID string) (*models.AuthSession, error) {
 	token := newToken()
 	sess := &models.AuthSession{
@@ -145,10 +150,32 @@ func (s *Store) CreateSession(playerID, nimiqAddress, deviceID string) (*models.
 			badger.NewEntry([]byte(keyAuthTokenPfx+token), data).WithTTL(sessionTTL + time.Minute),
 		)
 	})
+	if err == nil {
+		s.authCacheMu.Lock()
+		if len(s.authCache) >= maxAuthSessionCache {
+			s.authCache = make(map[string]authCacheEntry)
+		}
+		s.authCache[token] = authCacheEntry{sess: *sess, cachedAt: time.Now()}
+		s.authCacheMu.Unlock()
+	}
 	return sess, err
 }
 
 func (s *Store) GetSession(token string) (*models.AuthSession, error) {
+	if token == "" {
+		return nil, nil
+	}
+	now := time.Now()
+	s.authCacheMu.RLock()
+	if entry, ok := s.authCache[token]; ok && now.Sub(entry.cachedAt) < authSessionCacheTTL {
+		if now.Unix() <= entry.sess.ExpiresAt {
+			copySess := entry.sess
+			s.authCacheMu.RUnlock()
+			return &copySess, nil
+		}
+	}
+	s.authCacheMu.RUnlock()
+
 	var sess models.AuthSession
 	err := s.db.View(func(txn *badger.Txn) error {
 		item, err := txn.Get([]byte(keyAuthTokenPfx + token))
@@ -161,6 +188,14 @@ func (s *Store) GetSession(token string) (*models.AuthSession, error) {
 	})
 	if err == badger.ErrKeyNotFound {
 		return nil, nil
+	}
+	if err == nil {
+		s.authCacheMu.Lock()
+		if len(s.authCache) >= maxAuthSessionCache {
+			s.authCache = make(map[string]authCacheEntry)
+		}
+		s.authCache[token] = authCacheEntry{sess: sess, cachedAt: now}
+		s.authCacheMu.Unlock()
 	}
 	return &sess, err
 }

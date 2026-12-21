@@ -1,11 +1,13 @@
 package handlers
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"log"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,7 +50,7 @@ func (s *Server) handleReplay(ctx *fasthttp.RequestCtx) {
 }
 
 func (s *Server) handleAdminDevices(ctx *fasthttp.RequestCtx) {
-	sessions := s.Store.List(false, 200)
+	sessions := s.Store.ListSummaries(false, 200)
 	type playerEntry struct {
 		PlayerID    string `json:"player_id"`
 		Nickname    string `json:"nickname"`
@@ -88,7 +90,7 @@ func (s *Server) handleAdminDevices(ctx *fasthttp.RequestCtx) {
 
 func (s *Server) handleAdminDevice(ctx *fasthttp.RequestCtx) {
 	playerID := ctx.UserValue("device_id").(string)
-	all := s.Store.List(false, 0)
+	all := s.Store.ListSummaries(false, 0)
 	var out []map[string]any
 	for _, sess := range all {
 		if sess.PlayerID != playerID {
@@ -108,9 +110,9 @@ func (s *Server) handleAdminDevice(ctx *fasthttp.RequestCtx) {
 }
 
 func (s *Server) handleAdminOverview(ctx *fasthttp.RequestCtx) {
-	all := s.Store.List(false, 0)
+	all := s.Store.ListSummaries(false, 0)
 
-	var completedCount, flaggedCount int
+	var completedCount, flaggedCount, replayFailedCount int
 
 	type summary struct {
 		SessionID   string `json:"session_id"`
@@ -147,6 +149,8 @@ func (s *Server) handleAdminOverview(ctx *fasthttp.RequestCtx) {
 			completedCount++
 		case models.StateFlagged:
 			flaggedCount++
+		case models.StateReplayFailed:
+			replayFailedCount++
 		}
 
 		if sess.SubmittedAt > 0 {
@@ -167,24 +171,12 @@ func (s *Server) handleAdminOverview(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
-	for i := 0; i < len(submitted); i++ {
-		for j := i + 1; j < len(submitted); j++ {
-			if submitted[j].SubmittedAt > submitted[i].SubmittedAt {
-				submitted[i], submitted[j] = submitted[j], submitted[i]
-			}
-		}
-	}
+	slices.SortFunc(submitted, func(a, b summary) int {
+		return cmp.Compare(b.SubmittedAt, a.SubmittedAt)
+	})
 	recent := submitted
 	if len(recent) > 20 {
 		recent = recent[:20]
-	}
-
-	// replay_failed count
-	var replayFailedCount int
-	for _, sess := range all {
-		if sess.State == models.StateReplayFailed {
-			replayFailedCount++
-		}
 	}
 
 	rs := game.ReplayBinaryStatus()
@@ -263,7 +255,7 @@ func (s *Server) handleAdminSessions(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
-	all := s.Store.List(false, 0)
+	all := s.Store.ListSummaries(false, 0)
 
 	type sessionOut struct {
 		SessionID   string `json:"session_id"`
@@ -332,7 +324,7 @@ func (s *Server) handleAdminSessions(ctx *fasthttp.RequestCtx) {
 			GyroActive:  sess.GyroActive,
 			Flagged:     sess.Flagged,
 			Reason:      sess.Reason,
-			HasLog:      sess.Log != "",
+			HasLog:      bool(sess.HasLog),
 			CreatedAt:   sess.CreatedAt,
 			SubmittedAt: sess.SubmittedAt,
 			ElapsedSec:  elapsed,
@@ -362,10 +354,11 @@ func (s *Server) handleAdminTestReplay(ctx *fasthttp.RequestCtx) {
 		writeErr(ctx, 400, "bad_replay_log")
 		return
 	}
-	log.Printf("[ADMIN_REPLAY] session=%s raw_bytes=%d", sess.SessionID[:8], len(raw))
+	log.Printf("[ADMIN_REPLAY] session=%s raw_bytes=%d", sess.SessionID[:min8(sess.SessionID)], len(raw))
 	result, simErr := game.SimulateReplay(sess.Log, sess.Seed, sess.Char, sess.GyroActive, 120, sess.PlayerSeed)
 	if simErr != nil {
-		writeErr(ctx, 500, "sim_error: "+simErr.Error())
+		log.Printf("[ADMIN_REPLAY] sim_error session=%s err=%v", sess.SessionID[:min8(sess.SessionID)], simErr)
+		writeErr(ctx, 500, "sim_error")
 		return
 	}
 	writeJSON(ctx, 200, map[string]any{
@@ -383,7 +376,7 @@ func (s *Server) handleAdminWorkerStatus(ctx *fasthttp.RequestCtx) {
 	ws := game.WorkerPoolStatus()
 
 	// replay_failed session'larını da listele
-	all := s.Store.List(false, 0)
+	all := s.Store.ListSummaries(false, 0)
 	type failedSummary struct {
 		SessionID   string `json:"session_id"`
 		PlayerID    string `json:"player_id"`
@@ -406,13 +399,9 @@ func (s *Server) handleAdminWorkerStatus(ctx *fasthttp.RequestCtx) {
 		}
 	}
 	// En yeni önce
-	for i := 0; i < len(failed); i++ {
-		for j := i + 1; j < len(failed); j++ {
-			if failed[j].SubmittedAt > failed[i].SubmittedAt {
-				failed[i], failed[j] = failed[j], failed[i]
-			}
-		}
-	}
+	slices.SortFunc(failed, func(a, b failedSummary) int {
+		return cmp.Compare(b.SubmittedAt, a.SubmittedAt)
+	})
 
 	writeJSON(ctx, 200, map[string]any{
 		"worker_pool":     ws,
@@ -434,14 +423,14 @@ func (s *Server) handleAdminReplayRetry(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	log.Printf("[REPLAY_RETRY] admin manual retry session=%s", sessionID[:8])
+	log.Printf("[REPLAY_RETRY] admin manual retry session=%s", sessionID[:min8(sessionID)])
 
 	result, simErr := game.SimulateReplayFast(sess.Log, sess.Seed, sess.Char, sess.GyroActive, game.ReplayTimeoutSec(sess.Ticks), sess.PlayerSeed)
 	if simErr != nil {
-		log.Printf("[REPLAY_RETRY] failed session=%s err=%v", sessionID[:8], simErr)
+		log.Printf("[REPLAY_RETRY] failed session=%s err=%v", sessionID[:min8(sessionID)], simErr)
 		sess.ReplayError = simErr.Error()
 		_ = s.Store.Save(sess)
-		writeErr(ctx, 500, "sim_error: "+simErr.Error())
+		writeErr(ctx, 500, "sim_error")
 		return
 	}
 
@@ -482,7 +471,7 @@ func (s *Server) handleAdminReplayRetry(ctx *fasthttp.RequestCtx) {
 	}
 	_ = s.Store.Save(sess)
 
-	log.Printf("[REPLAY_RETRY] done session=%s server_score=%d flagged=%v", sessionID[:8], result.ServerScore, simFlagged)
+	log.Printf("[REPLAY_RETRY] done session=%s server_score=%d flagged=%v", sessionID[:min8(sessionID)], result.ServerScore, simFlagged)
 	writeJSON(ctx, 200, map[string]any{
 		"ok":           true,
 		"session_id":   sessionID,

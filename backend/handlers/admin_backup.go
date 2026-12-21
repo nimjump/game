@@ -25,7 +25,8 @@ func (s *Server) handleAdminBackupStatus(ctx *fasthttp.RequestCtx) {
 func (s *Server) handleAdminBackupList(ctx *fasthttp.RequestCtx) {
 	objects, err := game.ListBackups()
 	if err != nil {
-		writeErr(ctx, 400, "list_failed: "+err.Error())
+		log.Printf("[ADMIN] backup list failed: %v", err)
+		writeErr(ctx, 400, "list_failed")
 		return
 	}
 	type item struct {
@@ -47,7 +48,7 @@ func (s *Server) handleAdminBackupList(ctx *fasthttp.RequestCtx) {
 func (s *Server) handleAdminBackupRun(ctx *fasthttp.RequestCtx) {
 	if err := s.Store.RunBackupNow(); err != nil {
 		log.Printf("[ADMIN] manual backup failed: %v", err)
-		writeErr(ctx, 500, "backup_failed: "+err.Error())
+		writeErr(ctx, 500, "backup_failed")
 		return
 	}
 	writeJSON(ctx, 200, game.GetBackupStatus())
@@ -77,6 +78,10 @@ func (s *Server) handleAdminBackupRestore(ctx *fasthttp.RequestCtx) {
 		writeErr(ctx, 400, "missing_key")
 		return
 	}
+	if err := game.ValidateBackupKey(req.Key); err != nil {
+		writeErr(ctx, 400, "invalid_backup_key")
+		return
+	}
 	if req.Confirm != req.Key {
 		writeErr(ctx, 400, "confirm_required")
 		return
@@ -84,7 +89,7 @@ func (s *Server) handleAdminBackupRestore(ctx *fasthttp.RequestCtx) {
 	log.Printf("[ADMIN] DB restore requested from key=%s", req.Key)
 	if err := s.Store.RestoreBackup(req.Key); err != nil {
 		log.Printf("[ADMIN] restore failed: %v", err)
-		writeErr(ctx, 500, "restore_failed: "+err.Error())
+		writeErr(ctx, 500, "restore_failed")
 		return
 	}
 	writeJSON(ctx, 200, map[string]any{"ok": true})

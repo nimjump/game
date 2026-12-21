@@ -13,7 +13,9 @@ package handlers
 //   - Nimiq account balance
 
 import (
+	"cmp"
 	"log"
+	"slices"
 	"time"
 
 	"github.com/valyala/fasthttp"
@@ -31,7 +33,7 @@ func (s *Server) handleAdminAnalytics(ctx *fasthttp.RequestCtx) {
 	weekStartU := time.Date(weekStart.Year(), weekStart.Month(), weekStart.Day(), 0, 0, 0, 0, game.UTC3).Unix()
 
 	// ── Sessions scan ──────────────────────────────────────────────────────────
-	allSessions := s.Store.List(false, 0)
+	allSessions := s.Store.ListSummaries(false, 0)
 
 	type playerEntry struct {
 		firstSeen int64
@@ -134,14 +136,12 @@ func (s *Server) handleAdminAnalytics(ctx *fasthttp.RequestCtx) {
 			nimTotalAll += r.AmountNIM
 			if r.SentAt >= dayStart   { nimTodayAll += r.AmountNIM }
 			if r.SentAt >= weekStartU { nimWeekAll  += r.AmountNIM }
-			if len(recentPayments) < 20 {
-				recentPayments = append(recentPayments, rewardOut{
-					ID: r.ID, PlayerID: r.PlayerID, Nickname: nick,
-					Amount: r.AmountNIM, Reason: r.Reason,
-					Status: string(r.Status), TxHash: r.TxHash,
-					SentAt: r.SentAt, CreatedAt: r.CreatedAt,
-				})
-			}
+			recentPayments = append(recentPayments, rewardOut{
+				ID: r.ID, PlayerID: r.PlayerID, Nickname: nick,
+				Amount: r.AmountNIM, Reason: r.Reason,
+				Status: string(r.Status), TxHash: r.TxHash,
+				SentAt: r.SentAt, CreatedAt: r.CreatedAt,
+			})
 		case models.RewardPending:
 			rewardPending++
 			queuedPayments = append(queuedPayments, rewardOut{
@@ -159,13 +159,12 @@ func (s *Server) handleAdminAnalytics(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
-	// Sort recent payments newest-first
-	for i := 0; i < len(recentPayments)-1; i++ {
-		for j := i+1; j < len(recentPayments); j++ {
-			if recentPayments[j].SentAt > recentPayments[i].SentAt {
-				recentPayments[i], recentPayments[j] = recentPayments[j], recentPayments[i]
-			}
-		}
+	// Sort all sent payments newest-first, then cap at 20
+	slices.SortFunc(recentPayments, func(a, b rewardOut) int {
+		return cmp.Compare(b.SentAt, a.SentAt)
+	})
+	if len(recentPayments) > 20 {
+		recentPayments = recentPayments[:20]
 	}
 
 	// ── Quest NIM stats (today) ───────────────────────────────────────────────
@@ -214,7 +213,8 @@ func (s *Server) handleAdminAnalytics(ctx *fasthttp.RequestCtx) {
 	select {
 	case res := <-balCh:
 		if res.err != nil {
-			nimBalance.Error = res.err.Error()
+			log.Printf("[ANALYTICS] nimiq balance fetch error: %v", res.err)
+			nimBalance.Error = "balance_unavailable"
 		} else {
 			nimBalance.BalanceNIM = res.bal
 			nimBalance.IsLow      = res.bal < cfg.LowBalanceThreshold

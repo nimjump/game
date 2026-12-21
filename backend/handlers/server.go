@@ -109,7 +109,7 @@ func (s *Server) Register(r *router.Router) {
 	// these is protected by a session cookie (see admin_session.go; set
 	// via POST /backend/admin/login, checked against ADMIN_USERNAME /
 	// ADMIN_PASSWORD). They bypass rate limiting (only admins use these).
-	r.GET("/backend/developer-mode", s.handleDeveloperModeGet) // public, read-only — no auth needed
+	r.GET("/backend/developer-mode", rl(s.handleDeveloperModeGet)) // public, read-only — no auth needed
 	r.POST("/backend/admin/developer-mode", s.requireAdminSession(s.handleDeveloperModeSet))
 	r.POST("/backend/admin/prizes", s.requireAdminSession(s.handleAdminSetPrizes))
 	// GET mirror of the public /backend/leaderboard/prizes below, same
@@ -207,8 +207,8 @@ func (s *Server) Register(r *router.Router) {
 	}
 
 	// Public endpoints — rate-limited with strict caps on mutating/reward routes
-	r.POST("/backend/auth/session", rl(s.handleAuthSession))
-	r.GET("/backend/auth/challenge", rl(s.handleAuthChallenge))
+	r.POST("/backend/auth/session", strictRL(s.handleAuthSession))
+	r.GET("/backend/auth/challenge", strictRL(s.handleAuthChallenge))
 	r.POST("/backend/auth/verify", strictRL(s.handleAuthVerify))
 	r.GET("/backend/auth/me", rl(s.handleAuthMe))
 	r.POST("/backend/submit", strictRL(s.handleSubmit))
@@ -226,6 +226,8 @@ func (s *Server) Register(r *router.Router) {
 	r.POST("/backend/quests/claim", rl(s.handleQuestClaim))
 	r.GET("/backend/streak/status", rl(s.handleStreakStatus))
 	r.POST("/backend/streak/claim", rl(s.handleStreakClaim))
+	r.GET("/backend/league/status", rl(s.handleLeagueStatus))
+	r.POST("/backend/league/claim", rl(s.handleLeagueClaim))
 	r.GET("/backend/rewards/history", rl(s.handleRewardHistory))
 	r.POST("/backend/client-log", rl(s.handleClientLog))
 
@@ -521,11 +523,22 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	if s.Store.SeedExists(gameSeed) {
+	claimed, claimErr := s.Store.ClaimSeed(gameSeed, req.Session)
+	if claimErr != nil {
+		writeErr(ctx, 500, "seed_check_failed")
+		return
+	}
+	if !claimed {
 		log.Printf("[SUBMIT] seed_already_used session=%s seed=%d ip=%s", sid8, gameSeed, ip)
 		writeErr(ctx, 409, "seed_already_used")
 		return
 	}
+	seedCommitted := false
+	defer func() {
+		if !seedCommitted {
+			_ = s.Store.ReleaseSeed(gameSeed)
+		}
+	}()
 	// ─────────────────────────────────────────────────────────────────────────
 
 	// Nickname: DB'den al (güvenilir kaynak). Client göndermemişse fallback.
@@ -646,9 +659,12 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 	}
 	if saveErr := s.Store.Save(sess); saveErr != nil {
 		log.Printf("[SUBMIT] DB save error session=%s err=%v", sid8, saveErr)
+		writeErr(ctx, 500, "save_error")
+		return
 	}
+	seedCommitted = true
 	log.Printf("[SUBMIT] session=%s score=%d flagged=%v player=%s saved",
-		sid8, req.Score, flagged, req.PlayerID)
+		sid8, req.Score, flagged, authedPlayer[:min8(authedPlayer)])
 	// ─────────────────────────────────────────────────────────────────────────
 
 	replayStatus := game.ReplayBinaryStatus()
@@ -665,7 +681,7 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 			clientIP := realClientIP(ctx)
 			go func(sessionID, playerID string, clientScore int, log64 string, seed int64, charIdx int, gyroActive bool, playerSeed int64, ticks int, bossesDef, chestsFound int, clientCkpt json.RawMessage, clientIP string) {
 				defer releaseReplaySlot(playerID)
-				log.Printf("[REPLAY_SIM] queued session=%s seed=%d b64=%d ticks=%d", sessionID[:8], seed, len(log64), ticks)
+				log.Printf("[REPLAY_SIM] queued session=%s seed=%d b64=%d ticks=%d", sessionID[:min8(sessionID)], seed, len(log64), ticks)
 				result := game.SimulateReplayWithRetry(sessionID, log64, seed, charIdx, gyroActive, playerSeed, ticks)
 
 				stored, gerr := s.Store.Get(sessionID)
@@ -674,7 +690,7 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 				}
 
 				if result == nil {
-					log.Printf("[REPLAY_SIM] FAILED all retries session=%s — marking replay_failed", sessionID[:8])
+					log.Printf("[REPLAY_SIM] FAILED all retries session=%s — marking replay_failed", sessionID[:min8(sessionID)])
 					stored.State = models.StateReplayFailed
 					stored.ReplayError = "all retries exhausted"
 					_ = s.Store.Save(stored)
@@ -698,16 +714,18 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 				_ = s.Store.Save(stored)
 
 				if !simFlagged && playerID != "" {
-					if result.QuestBossesDefeated == 0 && bossesDef > 0 {
-						result.QuestBossesDefeated = bossesDef
+					s.Store.UpdateWeeklyBestScore(playerID, result.ServerScore)
+					clampedBosses, clampedChests := ClampReplayVerifiedRewards(result.ServerScore, ticks, bossesDef, chestsFound)
+					if result.QuestBossesDefeated == 0 && clampedBosses > 0 {
+						result.QuestBossesDefeated = clampedBosses
 					}
 					if result.QuestHasResult {
 						if quests, qerr := s.Store.GetOrCreatePlayerQuests(playerID); qerr == nil {
 							s.Store.UpdateQuestProgressFromReplay(playerID, result, quests)
 						}
 					}
-					if chestsFound > 0 {
-						_, _ = s.Store.AddChests(playerID, min(chestsFound, 5))
+					if clampedChests > 0 {
+						_, _ = s.Store.AddChests(playerID, clampedChests)
 					}
 					if result.QuestCoins > 0 {
 						_, _ = s.Store.AddNIMBalance(playerID, result.QuestCoins)
@@ -812,6 +830,8 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 
 	chestsEarned := 0
 	if !flagged {
+		s.Store.UpdateWeeklyBestScore(authedPlayer, serverScore)
+
 		simRes := &game.GodotReplayResult{
 			ServerScore:         serverScore,
 			Ticks:               req.Ticks,
@@ -868,11 +888,48 @@ func (s *Server) handleLeaderboardPrizes(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, 200, cfg)
 }
 
+// ClampReplayVerifiedRewards bounds client-reported boss defeats and chest pickups
+// against server-verified replay score and tick duration.
+func ClampReplayVerifiedRewards(serverScore, ticks, clientBosses, clientChests int) (bosses, chests int) {
+	if serverScore >= 800 && clientBosses > 0 && ticks >= 300 {
+		bosses = clientBosses
+		if maxB := ticks / 300; bosses > maxB {
+			bosses = maxB
+		}
+		if bosses > 10 {
+			bosses = 10
+		}
+	}
+	if serverScore >= 400 && clientChests > 0 {
+		chests = clientChests
+		if maxC := serverScore / 400; chests > maxC {
+			chests = maxC
+		}
+		if chests > 3 {
+			chests = 3
+		}
+	}
+	return bosses, chests
+}
+
+func isValidFiniteRange(v, minV, maxV float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= minV && v <= maxV
+}
+
 func (s *Server) handleAdminSetPrizes(ctx *fasthttp.RequestCtx) {
 	var cfg models.LeaderboardConfig
 	if err := json.Unmarshal(ctx.PostBody(), &cfg); err != nil {
 		writeErr(ctx, 400, "bad_json")
 		return
+	}
+	for _, v := range []float64{
+		cfg.Daily.First, cfg.Daily.Second, cfg.Daily.Third,
+		cfg.Weekly.First, cfg.Weekly.Second, cfg.Weekly.Third,
+	} {
+		if !isValidFiniteRange(v, 0, 1_000_000) {
+			writeErr(ctx, 400, "invalid_prize")
+			return
+		}
 	}
 	if err := s.Store.SaveLeaderboardConfig(cfg); err != nil {
 		writeErr(ctx, 500, "save_error")

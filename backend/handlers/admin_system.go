@@ -82,31 +82,71 @@ func (s *Server) handleAdminSetConfig(ctx *fasthttp.RequestCtx) {
 	if req.WeeklyLeaderboardEnabled != nil {
 		cfg.WeeklyLeaderboardEnabled = *req.WeeklyLeaderboardEnabled
 	}
-	if req.DailyEarnCapNIM != nil && *req.DailyEarnCapNIM > 0 {
-		cfg.DailyEarnCapNIM = *req.DailyEarnCapNIM
+	if req.DailyEarnCapNIM != nil {
+		if !isValidFiniteRange(*req.DailyEarnCapNIM, 0, 1_000_000) {
+			writeErr(ctx, 400, "invalid_config_value")
+			return
+		}
+		if *req.DailyEarnCapNIM > 0 {
+			cfg.DailyEarnCapNIM = *req.DailyEarnCapNIM
+		}
 	}
-	if req.CoinNIMRate != nil && *req.CoinNIMRate > 0 {
-		cfg.CoinNIMRate = *req.CoinNIMRate
+	if req.CoinNIMRate != nil {
+		if !isValidFiniteRange(*req.CoinNIMRate, 0, 1_000_000) {
+			writeErr(ctx, 400, "invalid_config_value")
+			return
+		}
+		if *req.CoinNIMRate > 0 {
+			cfg.CoinNIMRate = *req.CoinNIMRate
+		}
 	}
-	if req.StreakRewardBaseNIM != nil && *req.StreakRewardBaseNIM >= 0 {
+	if req.StreakRewardBaseNIM != nil {
+		if !isValidFiniteRange(*req.StreakRewardBaseNIM, 0, 1_000_000) {
+			writeErr(ctx, 400, "invalid_config_value")
+			return
+		}
 		cfg.StreakRewardBaseNIM = req.StreakRewardBaseNIM
 	}
-	if req.StreakRewardExtraPerDayNIM != nil && *req.StreakRewardExtraPerDayNIM >= 0 {
+	if req.StreakRewardExtraPerDayNIM != nil {
+		if !isValidFiniteRange(*req.StreakRewardExtraPerDayNIM, 0, 1_000_000) {
+			writeErr(ctx, 400, "invalid_config_value")
+			return
+		}
 		cfg.StreakRewardExtraPerDayNIM = req.StreakRewardExtraPerDayNIM
 	}
-	if req.StreakRewardMaxNIM != nil && *req.StreakRewardMaxNIM >= 0 {
+	if req.StreakRewardMaxNIM != nil {
+		if !isValidFiniteRange(*req.StreakRewardMaxNIM, 0, 1_000_000) {
+			writeErr(ctx, 400, "invalid_config_value")
+			return
+		}
 		cfg.StreakRewardMaxNIM = req.StreakRewardMaxNIM
 	}
-	if req.MaxRewardAccountsPerIP != nil && *req.MaxRewardAccountsPerIP >= 1 {
+	if req.MaxRewardAccountsPerIP != nil {
+		if *req.MaxRewardAccountsPerIP < 1 || *req.MaxRewardAccountsPerIP > 1000 {
+			writeErr(ctx, 400, "invalid_config_value")
+			return
+		}
 		cfg.MaxRewardAccountsPerIP = req.MaxRewardAccountsPerIP
 	}
-	if req.ScoreMismatchTolerancePercent != nil && *req.ScoreMismatchTolerancePercent >= 0 && *req.ScoreMismatchTolerancePercent <= 100 {
+	if req.ScoreMismatchTolerancePercent != nil {
+		if !isValidFiniteRange(*req.ScoreMismatchTolerancePercent, 0, 100) {
+			writeErr(ctx, 400, "invalid_config_value")
+			return
+		}
 		cfg.ScoreMismatchTolerancePercent = req.ScoreMismatchTolerancePercent
 	}
-	if req.BossBountyRewardNIM != nil && *req.BossBountyRewardNIM >= 0 {
+	if req.BossBountyRewardNIM != nil {
+		if !isValidFiniteRange(*req.BossBountyRewardNIM, 0, 1_000_000) {
+			writeErr(ctx, 400, "invalid_config_value")
+			return
+		}
 		cfg.BossBountyRewardNIM = req.BossBountyRewardNIM
 	}
-	if req.BossKillRewardNIM != nil && *req.BossKillRewardNIM >= 0 {
+	if req.BossKillRewardNIM != nil {
+		if !isValidFiniteRange(*req.BossKillRewardNIM, 0, 1_000_000) {
+			writeErr(ctx, 400, "invalid_config_value")
+			return
+		}
 		cfg.BossKillRewardNIM = req.BossKillRewardNIM
 	}
 	if err := s.Store.SaveAppConfig(cfg); err != nil {
@@ -265,8 +305,8 @@ func (s *Server) handleAdminSetQuestReward(ctx *fasthttp.RequestCtx) {
 		writeErr(ctx, 400, "bad_json")
 		return
 	}
-	if req.RewardNIM != nil && *req.RewardNIM < 0 {
-		writeErr(ctx, 400, "reward_nim must be >= 0")
+	if req.RewardNIM != nil && !isValidFiniteRange(*req.RewardNIM, 0, 1_000_000) {
+		writeErr(ctx, 400, "invalid_reward_nim")
 		return
 	}
 	if err := s.Store.SetQuestRewardOverride(req.Idx, req.RewardNIM); err != nil {
@@ -292,6 +332,10 @@ func (s *Server) handleAdminSetQuestTarget(ctx *fasthttp.RequestCtx) {
 	}
 	if err := json.Unmarshal(ctx.PostBody(), &req); err != nil {
 		writeErr(ctx, 400, "bad_json")
+		return
+	}
+	if req.Target != nil && (*req.Target < 1 || *req.Target > 10_000_000) {
+		writeErr(ctx, 400, "invalid_target")
 		return
 	}
 	if err := s.Store.SetQuestTargetOverride(req.Idx, req.Target); err != nil {

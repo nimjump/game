@@ -10,6 +10,13 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
+func redactPrefix(s string, keep int) string {
+	if len(s) <= keep {
+		return s
+	}
+	return s[:keep] + "..."
+}
+
 // GET /bj/auth/challenge
 // Generates a new challenge to be signed
 func (s *Server) handleAuthChallenge(ctx *fasthttp.RequestCtx) {
@@ -18,7 +25,7 @@ func (s *Server) handleAuthChallenge(ctx *fasthttp.RequestCtx) {
 		writeErr(ctx, 500, "challenge_error")
 		return
 	}
-	log.Printf("[AUTH] challenge issued chal=%s exp=%d", challenge.Challenge, challenge.ExpiresAt)
+	log.Printf("[AUTH] challenge issued chal=%s exp=%d", redactPrefix(challenge.Challenge, 16), challenge.ExpiresAt)
 	writeJSON(ctx, 200, challenge)
 }
 
@@ -77,7 +84,7 @@ func (s *Server) handleAuthVerify(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	log.Printf("[AUTH] verify attempt chal=%s pub=%s sig=%s", req.Challenge, req.PublicKey[:8], req.Signature[:8])
+	log.Printf("[AUTH] verify attempt chal=%s pub=%s sig=%s", redactPrefix(req.Challenge, 16), req.PublicKey[:8], req.Signature[:8])
 	sess, err := s.Store.VerifyAndLogin(req.Challenge, req.NimiqAddress, req.PublicKey, req.Signature, req.DeviceID, req.AuthSource)
 	if err != nil {
 		log.Printf("[AUTH] verify failed addr=%s err=%v", req.NimiqAddress[:min8(req.NimiqAddress)], err)
@@ -86,7 +93,7 @@ func (s *Server) handleAuthVerify(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	log.Printf("[AUTH] login success player=%s token=%s…", sess.PlayerID[:min8(sess.PlayerID)], sess.Token[:8])
+	log.Printf("[AUTH] login success player=%s", sess.PlayerID[:min8(sess.PlayerID)])
 
 	// Best-effort device tracking — never blocks/fails login on error.
 	if req.UserAgent != "" || req.Platform != "" {
@@ -179,6 +186,8 @@ type guestIPBucket struct {
 	count       int
 }
 
+const maxGuestIPBuckets = 65536
+
 var (
 	guestIPMu     sync.Mutex
 	guestIPCounts = map[string]guestIPBucket{}
@@ -191,7 +200,20 @@ func allowGuestSessionForIP(ip string) bool {
 	now := time.Now().Unix()
 	guestIPMu.Lock()
 	defer guestIPMu.Unlock()
-	b := guestIPCounts[ip]
+	b, exists := guestIPCounts[ip]
+	if !exists && len(guestIPCounts) >= maxGuestIPBuckets {
+		for k, v := range guestIPCounts {
+			if now-v.windowStart >= 3600 {
+				delete(guestIPCounts, k)
+			}
+		}
+		if len(guestIPCounts) >= maxGuestIPBuckets {
+			for k := range guestIPCounts {
+				delete(guestIPCounts, k)
+				break
+			}
+		}
+	}
 	if now-b.windowStart >= 3600 {
 		b = guestIPBucket{windowStart: now, count: 0}
 	}
@@ -227,7 +249,7 @@ func setSessionCookie(ctx *fasthttp.RequestCtx, token string, maxAgeSec int) {
 	ck.SetHTTPOnly(true)
 	ck.SetSameSite(fasthttp.CookieSameSiteLaxMode)
 	proto := strings.ToLower(string(ctx.Request.Header.Peek("X-Forwarded-Proto")))
-	if ctx.IsTLS() || proto == "https" {
+	if ctx.IsTLS() || proto == "https" || string(ctx.Request.Header.Peek("CF-Connecting-IP")) != "" {
 		ck.SetSecure(true)
 	}
 	ctx.Response.Header.SetCookie(&ck)
@@ -294,7 +316,7 @@ func (s *Server) handleAuthSession(ctx *fasthttp.RequestCtx) {
 	}
 
 	setSessionCookie(ctx, sess.Token, 30*24*3600)
-	log.Printf("[AUTH] guest session created player=%s token=%s…", playerID[:min8(playerID)], sess.Token[:8])
+	log.Printf("[AUTH] guest session created player=%s", playerID[:min8(playerID)])
 	writeJSON(ctx, 200, map[string]any{
 		"ok":         true,
 		"token":      sess.Token,
