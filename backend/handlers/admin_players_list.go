@@ -75,8 +75,12 @@ func (s *Server) handleAdminPlayersList(ctx *fasthttp.RequestCtx) {
 		}
 	}
 
-	// Union of "has a nickname" and "has played at least one session".
-	allIDs := make(map[string]bool, len(nickByID)+len(statMap))
+	// Union of permanent registry, nickname records, and live sessions.
+	regMap := s.Store.ListPlayerRegistry()
+	allIDs := make(map[string]bool, len(regMap)+len(nickByID)+len(statMap))
+	for pid := range regMap {
+		allIDs[pid] = true
+	}
 	for pid := range nickByID {
 		allIDs[pid] = true
 	}
@@ -108,6 +112,14 @@ func (s *Server) handleAdminPlayersList(ctx *fasthttp.RequestCtx) {
 		if stat != nil {
 			count = stat.count
 			lastSeen = stat.lastSeen
+		}
+		if reg, ok := regMap[pid]; ok {
+			if registeredAt == 0 {
+				registeredAt = reg.FirstSeen
+			}
+			if reg.LastSeen > lastSeen {
+				lastSeen = reg.LastSeen
+			}
 		}
 		basics = append(basics, playerBasic{
 			playerID: pid, nickname: nickname, registeredAt: registeredAt,

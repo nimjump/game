@@ -28,21 +28,7 @@ func (s *Server) handleReplay(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// ── VS room replay lock ──────────────────────────────────────────────────
-	// While a VS match is still pending (one side hasn't played their round
-	// yet), nobody but an admin gets the replay log for either side — the
-	// opponent could otherwise watch the exact same-seed run and scout the
-	// platform/enemy layout before playing themselves. Unlocks automatically
-	// once both sides have a recorded score (see FindVSRoomBySessionID).
-	if room, rerr := s.Store.FindVSRoomBySessionID(sessionID); rerr == nil && room != nil {
-		bothPlayed := room.CreatorScore != nil && room.OpponentScore != nil
-		if !bothPlayed {
-			log.Printf("[REPLAY] blocked — session=%s belongs to pending VS room=%s", sessionID, room.ID)
-			writeErr(ctx, 403, "vs_replay_locked")
-			return
-		}
-	}
-
+	inv, _ := s.Store.GetOrInitInventory(sess.PlayerID)
 	writeJSON(ctx, 200, map[string]any{
 		"session_id":   sess.SessionID,
 		"seed":         strconv.FormatInt(sess.Seed, 10),
@@ -57,14 +43,8 @@ func (s *Server) handleReplay(ctx *fasthttp.RequestCtx) {
 		"nickname":     sess.Nickname,
 		"player_id":    sess.PlayerID,
 		"player_seed":  strconv.FormatInt(sess.PlayerSeed, 10),
+		"cosmetics":    inv.Equipped,
 	})
-}
-
-func (s *Server) handleReplayStatus(ctx *fasthttp.RequestCtx) {
-	status := game.ReplayBinaryStatus()
-	status["queue_len"] = game.ReplayQueueLen()
-	status["max_workers"] = cap(game.ReplaySemCap())
-	writeJSON(ctx, 200, status)
 }
 
 func (s *Server) handleAdminDevices(ctx *fasthttp.RequestCtx) {

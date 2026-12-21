@@ -37,6 +37,29 @@ var _crumble_shaking := false
 var _crumble_shake_t := 0.0
 const CRUMBLE_SHAKE_TIME := 0.55  # seconds of shake before fall
 
+# Deterministic moving platform state (0=static, 1=horizontal, 2=vertical)
+var move_axis    : int     = 0
+var move_amp     : float   = 0.0
+var move_speed   : float   = 0.0
+var move_phase   : float   = 0.0
+var _move_ticks  : int     = 0
+var base_pos     : Vector2 = Vector2.ZERO
+var prev_pos     : Vector2 = Vector2.ZERO
+var delta_pos    : Vector2 = Vector2.ZERO
+var _move_decor    : Node2D   = null
+var _move_conveyor : Sprite2D = null
+var _move_gear_l   : Sprite2D = null
+var _move_gear_r   : Sprite2D = null
+var _move_wing_l   : Sprite2D = null
+var _move_wing_r   : Sprite2D = null
+
+const _TEX_MOVE_CONVEYOR := preload("res://assets/pack/conveyor.png")
+const _TEX_MOVE_GEAR     := preload("res://assets/pack/saw.png")
+const _TEX_MOVE_WING_L   := preload("res://assets/items/wing_left.png")
+const _TEX_MOVE_WING_R   := preload("res://assets/items/wing_right.png")
+const _TEX_SNOW_NORMAL   := preload("res://assets/environment/ground_snow.png")
+const _TEX_SNOW_BROKEN   := preload("res://assets/environment/ground_snow_broken.png")
+
 var game_manager     : Node
 var _rng             : RandomNumberGenerator = RandomNumberGenerator.new()  # independent — visual effects only
 var _vw : float = GameConstants.VW
@@ -44,9 +67,6 @@ var _vh : float = GameConstants.VH
 
 
 func _ready() -> void:
-	# Match GameManager's fixed virtual world — same space Player/Enemy
-	# use, so shake/crumble animation amplitude stays consistent across screens.
-	# Single source of truth: GameConstants.
 	_vw = GameConstants.VW
 	_vh = GameConstants.VH
 	collision_layer = 2
@@ -55,66 +75,163 @@ func _ready() -> void:
 
 func setup(ptype: PlatformType, texture: Texture2D, plat_size: Vector2, broken_tex: Texture2D = null, diff: float = 0.0) -> void:
 	platform_type = ptype
-	_normal_tex   = texture
-	_break_tex    = broken_tex
-	# Breaks with fewer jumps as difficulty increases: 6 → 3
-	# NOTE: int() truncates rather than rounds, so 6 - diff*3 was dropping a
-	# full jump the instant diff left 0.0 (score 0 → 1 already crossed the
-	# 6→5 boundary). round() moves each cutoff to the midpoint (diff ≈ 0.167,
-	# 0.5, 0.833 → score ≈ 500, 1500, 2500) so the drop happens once, in the
-	# middle of each difficulty band, instead of at the very first point.
-	MAX_JUMPS = max(3, int(round(6.0 - diff * 3.0)))
+	var use_tex : Texture2D = _TEX_SNOW_NORMAL if NewYearTheme.enabled else texture
+	var use_brk : Texture2D = _TEX_SNOW_BROKEN if NewYearTheme.enabled else broken_tex
+	_normal_tex   = use_tex
+	_break_tex    = use_brk
+	base_pos      = global_position
+	prev_pos      = global_position
+	delta_pos     = Vector2.ZERO
+	# Gentler progression (7 → 4 jumps) for 2x smoother climbing
+	MAX_JUMPS = max(4, int(round(7.0 - diff * 3.0)))
 
 	var rect := RectangleShape2D.new()
 	rect.size = plat_size
 	_col_shape = CollisionShape2D.new()
 	_col_shape.shape = rect
-	# THE BUG: add_child()'s default force_readable_name is false, so without
-	# an explicit name Godot assigns an internal placeholder like
-	# "@CollisionShape2D@3" instead of the plain "CollisionShape2D". Every
-	# enemy platform-gap lookup does get_node_or_null("CollisionShape2D") by
-	# that exact string — with the placeholder name, EVERY one of those
-	# lookups silently returns null, so the enemy falls back to "just keep
-	# whatever Y it already happened to be at" instead of ever snapping to
-	# the platform's real surface. This is why PLATFORM_GAP_FIX values (and
-	# any other platform-relative Y calc) had ZERO effect for ground enemies
-	# no matter what they were set to — the code that reads them never ran.
 	_col_shape.name = "CollisionShape2D"
 	add_child(_col_shape)
 
-	# Visual setup — skip entirely in headless
 	if DisplayServer.get_name() == "headless": return
 
 	_sprite = Sprite2D.new()
-	_sprite.texture = texture
-	if texture and texture.get_width() > 0:
-		_sprite.scale = Vector2(plat_size.x / texture.get_width(),
-								plat_size.y / texture.get_height())
+	_sprite.texture = use_tex
+	if use_tex and use_tex.get_width() > 0:
+		_sprite.scale = Vector2(plat_size.x / use_tex.get_width(),
+								plat_size.y / use_tex.get_height())
 	add_child(_sprite)
 
-	# BROKEN platform: appear slightly cracked from the start
-	if ptype == PlatformType.BROKEN and broken_tex != null:
-		_sprite.texture = broken_tex
-		if broken_tex.get_width() > 0:
-			_sprite.scale.x = plat_size.x / broken_tex.get_width()
+	if ptype == PlatformType.BROKEN and use_brk != null:
+		_sprite.texture = use_brk
+		if use_brk.get_width() > 0:
+			_sprite.scale.x = plat_size.x / use_brk.get_width()
 		_sprite.modulate = Color(1.0, 0.85, 0.75)
 
-	# CRUMBLE platform: orange tint + crack texture to signal danger
 	if ptype == PlatformType.CRUMBLE:
-		if broken_tex != null:
-			_sprite.texture = broken_tex
-			if broken_tex.get_width() > 0:
-				_sprite.scale.x = plat_size.x / broken_tex.get_width()
+		if use_brk != null:
+			_sprite.texture = use_brk
+			if use_brk.get_width() > 0:
+				_sprite.scale.x = plat_size.x / use_brk.get_width()
 		_sprite.modulate = Color(1.0, 0.75, 0.4)
+
+
+## Enables deterministic 60Hz sinusoidal movement (axis: 1=horizontal, 2=vertical).
+func configure_motion(axis: int, amp: float, speed: float, phase: float) -> void:
+	move_axis  = axis
+	move_amp   = snappedf(amp, 0.01)
+	move_speed = snappedf(speed, 0.01)
+	move_phase = snappedf(phase, 0.01)
+	base_pos   = Vector2(snappedf(global_position.x, 0.01), snappedf(global_position.y, 0.01))
+	prev_pos   = base_pos
+	delta_pos  = Vector2.ZERO
+	_move_ticks = 0
+	if DisplayServer.get_name() != "headless" and is_instance_valid(_sprite):
+		# Keep full vibrant sprite colors and attach real Kenney motion hardware underneath:
+		#   axis 1 (horizontal): Kenney conveyor directional module + twin spinning steel gears
+		#   axis 2 (vertical):   Kenney Jumper Pack fluttering wings on left/right underside
+		_sprite.modulate = Color.WHITE
+		if is_instance_valid(_move_decor):
+			_move_decor.queue_free()
+			_move_decor = null
+		_move_conveyor = null
+		_move_gear_l   = null
+		_move_gear_r   = null
+		_move_wing_l   = null
+		_move_wing_r   = null
+
+		var pw := 96.0
+		var ph := 22.0
+		if is_instance_valid(_col_shape) and _col_shape.shape is RectangleShape2D:
+			var rsz : Vector2 = (_col_shape.shape as RectangleShape2D).size
+			pw = rsz.x
+			ph = rsz.y
+
+		_move_decor = Node2D.new()
+		_move_decor.name = "_MoveDecor"
+		_move_decor.z_index = -1
+		add_child(_move_decor)
+
+		if axis == 1:
+			# Mechanical slider carriage: twin spinning Kenney steel cogs + center directional conveyor
+			var gear_y := ph * 0.5 + 3.5
+			var gear_dx := maxf(18.0, pw * 0.25)
+			var g_sc := Vector2(0.24, 0.24)
+
+			_move_gear_l = Sprite2D.new()
+			_move_gear_l.texture = _TEX_MOVE_GEAR
+			_move_gear_l.position = Vector2(-gear_dx, gear_y)
+			_move_gear_l.scale = g_sc
+			_move_decor.add_child(_move_gear_l)
+
+			_move_gear_r = Sprite2D.new()
+			_move_gear_r.texture = _TEX_MOVE_GEAR
+			_move_gear_r.position = Vector2(gear_dx, gear_y)
+			_move_gear_r.scale = g_sc
+			_move_decor.add_child(_move_gear_r)
+
+			_move_conveyor = Sprite2D.new()
+			_move_conveyor.texture = _TEX_MOVE_CONVEYOR
+			_move_conveyor.position = Vector2(0.0, ph * 0.5 + 4.0)
+			_move_conveyor.scale = Vector2(0.29, 0.29)
+			_move_decor.add_child(_move_conveyor)
+		elif axis == 2:
+			# Winged floating elevator: symmetric Kenney Jumper Pack wings fluttering on the sides
+			var wing_dx := maxf(34.0, pw * 0.43)
+			var wing_y  := ph * 0.14
+			var w_sc    := Vector2(0.32, 0.32)
+
+			_move_wing_l = Sprite2D.new()
+			_move_wing_l.texture = _TEX_MOVE_WING_L
+			_move_wing_l.offset = Vector2(-34.0, -8.0)
+			_move_wing_l.position = Vector2(-wing_dx, wing_y)
+			_move_wing_l.scale = w_sc
+			_move_decor.add_child(_move_wing_l)
+
+			_move_wing_r = Sprite2D.new()
+			_move_wing_r.texture = _TEX_MOVE_WING_R
+			_move_wing_r.offset = Vector2(34.0, -8.0)
+			_move_wing_r.position = Vector2(wing_dx, wing_y)
+			_move_wing_r.scale = w_sc
+			_move_decor.add_child(_move_wing_r)
 
 
 func _physics_process(_delta: float) -> void:
 	pass  # ticked by GM via simulate_tick() — Godot delta is not used
 
 
-## GM calls this every tick — fixed delta, deterministic
+## GM calls this every tick — fixed delta, 100% deterministic
 func simulate_tick() -> bool:
 	const delta := 1.0 / 60.0
+	prev_pos = global_position
+	delta_pos = Vector2.ZERO
+
+	# Deterministic moving platform displacement (runs BEFORE player landing & enemy AI)
+	if move_axis != 0 and not _breaking:
+		_move_ticks += 1
+		var ang : float = move_phase + float(_move_ticks) * delta * move_speed
+		var offset : float = GameConstants.lut_sin(ang) * move_amp
+		if move_axis == 1:
+			var nx : float = snappedf(clampf(base_pos.x + offset, _vw * 0.11, _vw * 0.89), 0.01)
+			global_position.x = nx
+		elif move_axis == 2:
+			var ny : float = snappedf(base_pos.y + offset, 0.01)
+			global_position.y = ny
+		delta_pos = Vector2(
+			snappedf(global_position.x - prev_pos.x, 0.01),
+			snappedf(global_position.y - prev_pos.y, 0.01)
+		)
+		# Visual-only Kenney motion hardware animation (never runs headless / zero replay impact)
+		if DisplayServer.get_name() != "headless" and is_instance_valid(_move_decor):
+			if move_axis == 1:
+				if is_instance_valid(_move_conveyor) and absf(delta_pos.x) > 0.01:
+					_move_conveyor.flip_h = (delta_pos.x < 0.0)
+				var spin := delta_pos.x * 0.095
+				if is_instance_valid(_move_gear_l): _move_gear_l.rotation += spin
+				if is_instance_valid(_move_gear_r): _move_gear_r.rotation += spin
+			elif move_axis == 2:
+				var flap := sin(float(_move_ticks) * 0.17) * 0.28 + clampf(-delta_pos.y * 0.04, -0.14, 0.14)
+				if is_instance_valid(_move_wing_l): _move_wing_l.rotation = flap
+				if is_instance_valid(_move_wing_r): _move_wing_r.rotation = -flap
 
 	# Crumble shake countdown — before full fall
 	if _crumble_shaking:
@@ -132,8 +249,11 @@ func simulate_tick() -> bool:
 	if not _breaking: return false
 	_break_timer -= delta
 	if not DisplayServer.get_name() == "headless" and is_instance_valid(_sprite):
-		_sprite.modulate.a = clampf(_break_timer / BREAK_TIME, 0.0, 1.0)
+		var a := clampf(_break_timer / BREAK_TIME, 0.0, 1.0)
+		_sprite.modulate.a = a
 		_sprite.position.x = roundf(sin(_break_timer * 80.0) * (_vw * 0.008) * (_break_timer / BREAK_TIME))
+		if is_instance_valid(_move_decor):
+			_move_decor.modulate.a = a
 	if _break_timer <= 0.0:
 		return true  # remove
 	return false
@@ -142,12 +262,6 @@ func simulate_tick() -> bool:
 # Called on each jump
 func on_player_landed() -> void:
 	if _breaking: return
-	# Quest/altitude counter — count each DISTINCT platform only ONCE. This used
-	# to fire on EVERY landing, so bouncing on the same platform again (falling
-	# back onto it after missing the next one, or repeated in-place bounces)
-	# kept inflating the "platforms climbed" total even though no new height was
-	# gained. Gate it so each platform contributes at most 1. The break/crumble
-	# logic below still runs on every landing (crumble counts steps).
 	if not _quest_counted and is_instance_valid(game_manager) and game_manager.has_method("on_platform_landed"):
 		_quest_counted = true
 		game_manager.call("on_platform_landed")
@@ -159,17 +273,16 @@ func on_player_landed() -> void:
 	if platform_type == PlatformType.CRUMBLE:
 		_crumble_count += 1
 		if _crumble_count == 1:
-			# İlk adım — sallanmaya başla, collision hala var
 			_crumble_shaking = true
 			_crumble_shake_t = CRUMBLE_SHAKE_TIME
+			if is_instance_valid(game_manager) and game_manager.has_method("play_sfx"):
+				game_manager.call("play_sfx", "plat_crack")
 		elif _crumble_count >= 2 and not _crumble_shaking and not _breaking:
-			# İkinci adım — anında düş
 			_start_break()
 		return
 
 	# Accumulate damage each jump
 	_jump_count += 1
-	# Calculate stage: 0-1 → 0, 2 → 1, 3-4 → 2, 5+ → 3
 	var new_level := 0
 	if _jump_count >= 5:   new_level = 3
 	elif _jump_count >= 3: new_level = 2
@@ -177,6 +290,8 @@ func on_player_landed() -> void:
 
 	if new_level != _crack_level:
 		_crack_level = new_level
+		if is_instance_valid(game_manager) and game_manager.has_method("play_sfx"):
+			game_manager.call("play_sfx", "plat_crack")
 		if not DisplayServer.get_name() == "headless": _apply_crack_visual()
 
 	if _jump_count >= MAX_JUMPS:
@@ -287,33 +402,33 @@ func _start_break() -> void:
 	_breaking    = true
 	_break_timer = BREAK_TIME
 	collision_layer = 0
+	if is_instance_valid(game_manager) and game_manager.has_method("play_sfx"):
+		game_manager.call("play_sfx", "plat_break")
 
 	emit_signal("platform_broke")
 	_spawn_debris()
 
+
+const _DEBRIS_TEXS : Array[Texture2D] = [
+	preload("res://assets/particles/particle_brown.png"),
+	preload("res://assets/particles/particle_grey.png"),
+	preload("res://assets/particles/particle_darkBrown.png"),
+	preload("res://assets/particles/particle_darkGrey.png"),
+	preload("res://assets/particles/particle_beige.png"),
+	preload("res://assets/particles/smoke.png"),
+]
 
 func _spawn_debris() -> void:
 	if DisplayServer.get_name() == "headless": return
 	if _rng == null:
 		push_error("[Platform] _spawn_debris: _rng is null — debris atlandı, replay görselini bozardı")
 		return
-	# Choose rock color based on ground type
-	var rock_textures : Array[String] = [
-		"res://assets/particles/particle_brown.png",
-		"res://assets/particles/particle_grey.png",
-		"res://assets/particles/particle_darkBrown.png",
-		"res://assets/particles/particle_darkGrey.png",
-		"res://assets/particles/particle_beige.png",
-		"res://assets/particles/smoke.png",
-	]
 
-	var rng_count := _rng.randi_range(5, 8)
+	var rng_count := _rng.randi_range(3, 5)
 	for i in rng_count:
-		var tex_path : String = rock_textures[_rng.randi() % rock_textures.size()]
-		if not ResourceLoader.exists(tex_path): continue
 		var p := Sprite2D.new()
-		p.texture = load(tex_path)
-		var sc := _rng.randf_range(0.18, 0.45)
+		p.texture = _DEBRIS_TEXS[_rng.randi() % _DEBRIS_TEXS.size()]
+		var sc := _rng.randf_range(0.18, 0.42)
 		p.scale   = Vector2(sc, sc)
 		p.z_index = 5
 		get_parent().add_child(p)

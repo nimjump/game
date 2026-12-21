@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/valyala/fasthttp"
@@ -167,5 +168,138 @@ func (s *Server) handleAuthMe(ctx *fasthttp.RequestCtx) {
 		"nimiq_address": sess.NimiqAddress,
 		"expires_at":    sess.ExpiresAt,
 		"streak":        streak.Count,
+		"profile":       s.BuildClientProfile(sess.PlayerID),
+	})
+}
+
+const sessionCookieName = "nj_sid"
+
+type guestIPBucket struct {
+	windowStart int64
+	count       int
+}
+
+var (
+	guestIPMu     sync.Mutex
+	guestIPCounts = map[string]guestIPBucket{}
+)
+
+func allowGuestSessionForIP(ip string) bool {
+	if ip == "" {
+		ip = "unknown"
+	}
+	now := time.Now().Unix()
+	guestIPMu.Lock()
+	defer guestIPMu.Unlock()
+	b := guestIPCounts[ip]
+	if now-b.windowStart >= 3600 {
+		b = guestIPBucket{windowStart: now, count: 0}
+	}
+	if b.count >= 24 {
+		guestIPCounts[ip] = b
+		return false
+	}
+	b.count++
+	guestIPCounts[ip] = b
+	return true
+}
+
+func (s *Server) bearerOrCookieToken(ctx *fasthttp.RequestCtx) (string, bool) {
+	auth := string(ctx.Request.Header.Peek("Authorization"))
+	if strings.HasPrefix(auth, "Bearer ") {
+		tok := strings.TrimSpace(auth[7:])
+		if tok != "" {
+			return tok, false
+		}
+	}
+	if c := string(ctx.Request.Header.Cookie(sessionCookieName)); c != "" {
+		return strings.TrimSpace(c), true
+	}
+	return "", false
+}
+
+func setSessionCookie(ctx *fasthttp.RequestCtx, token string, maxAgeSec int) {
+	var ck fasthttp.Cookie
+	ck.SetKey(sessionCookieName)
+	ck.SetValue(token)
+	ck.SetPath("/")
+	ck.SetMaxAge(maxAgeSec)
+	ck.SetHTTPOnly(true)
+	ck.SetSameSite(fasthttp.CookieSameSiteLaxMode)
+	proto := strings.ToLower(string(ctx.Request.Header.Peek("X-Forwarded-Proto")))
+	if ctx.IsTLS() || proto == "https" {
+		ck.SetSecure(true)
+	}
+	ctx.Response.Header.SetCookie(&ck)
+}
+
+// POST /backend/auth/session
+// Creates or resumes a server-issued guest (or existing Bearer/cookie) session.
+func (s *Server) handleAuthSession(ctx *fasthttp.RequestCtx) {
+	var req struct {
+		Nickname string `json:"nickname"`
+	}
+	if len(ctx.PostBody()) > 0 {
+		_ = json.Unmarshal(ctx.PostBody(), &req)
+	}
+
+	// Resume existing valid Bearer or HttpOnly cookie session if present
+	tok, fromCookie := s.bearerOrCookieToken(ctx)
+	if tok != "" {
+		if fromCookie {
+			if origin := string(ctx.Request.Header.Peek("Origin")); origin != "" && !IsAllowedRequestOrigin(ctx, origin) {
+				writeErr(ctx, 403, "origin_not_allowed")
+				return
+			}
+		}
+		if sess, err := s.Store.GetSession(tok); err == nil && sess != nil && time.Now().Unix() <= sess.ExpiresAt {
+			_, _ = s.Store.GetOrInitInventory(sess.PlayerID)
+			if req.Nickname != "" {
+				if pn, _ := s.Store.GetNickname(sess.PlayerID); pn == nil || pn.Nickname == "" {
+					_, _ = s.Store.SetNickname(sess.PlayerID, sanitizeNickname(req.Nickname, 16))
+				}
+			}
+			setSessionCookie(ctx, sess.Token, 30*24*3600)
+			writeJSON(ctx, 200, map[string]any{
+				"ok":         true,
+				"token":      sess.Token,
+				"player_id":  sess.PlayerID,
+				"expires_at": sess.ExpiresAt,
+				"profile":    s.BuildClientProfile(sess.PlayerID),
+			})
+			return
+		}
+	}
+
+	ip := realClientIP(ctx)
+	if !allowGuestSessionForIP(ip) {
+		writeErr(ctx, 429, "too_many_guest_sessions")
+		return
+	}
+
+	playerID := s.Store.NewGuestPlayerID()
+	sess, err := s.Store.CreateSession(playerID, "", "")
+	if err != nil {
+		writeErr(ctx, 500, "session_create_failed")
+		return
+	}
+	_, _ = s.Store.GetOrInitInventory(playerID)
+
+	nick := sanitizeNickname(req.Nickname, 16)
+	if nick != "" {
+		_, _ = s.Store.SetNickname(playerID, nick)
+	}
+	if ip != "" {
+		_ = s.Store.RecordPlayerIP(playerID, ip)
+	}
+
+	setSessionCookie(ctx, sess.Token, 30*24*3600)
+	log.Printf("[AUTH] guest session created player=%s token=%s…", playerID[:min8(playerID)], sess.Token[:8])
+	writeJSON(ctx, 200, map[string]any{
+		"ok":         true,
+		"token":      sess.Token,
+		"player_id":  playerID,
+		"expires_at": sess.ExpiresAt,
+		"profile":    s.BuildClientProfile(playerID),
 	})
 }

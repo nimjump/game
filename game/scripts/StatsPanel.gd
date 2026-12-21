@@ -26,6 +26,17 @@ var _http       : HTTPRequest = null
 var _player_id  : String = ""
 var _auth_token : String = ""
 
+
+func _is_nimiq_mode() -> bool:
+	var m = get_tree().get_root().get_node_or_null("Main") if get_tree() else null
+	if m != null and m.has_method("_is_nimiq_mode"):
+		return bool(m.call("_is_nimiq_mode"))
+	return _player_id.begins_with("NQ")
+
+
+func _cur() -> String:
+	return "NIM" if _is_nimiq_mode() else "Coins"
+
 var _stat_labels  : Dictionary = {}
 var _recent_root  : VBoxContainer = null
 var _reward_root  : VBoxContainer = null
@@ -393,16 +404,18 @@ func _build_ui() -> void:
 	nim_icon.texture = load("res://assets/items/nimiq_hexagon_item.png") as Texture2D
 	nim_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	nim_icon.expand_mode  = TextureRect.EXPAND_IGNORE_SIZE
+	nim_icon.texture_filter = Control.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	nim_icon.custom_minimum_size = Vector2(ic_s, ic_s)
 	nim_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	cap_title_row.add_child(nim_icon)
 
 	var cap_title := Label.new()
-	cap_title.text = "Daily NIM Earned"
+	cap_title.text = "Daily %s Earned" % _cur()
 	cap_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	UITheme.apply_label(cap_title, _C_MID, int(ref * 0.024))
 	cap_title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	cap_title_row.add_child(cap_title)
+	_stat_labels["cap_title"] = cap_title
 
 	var cap_reset_lbl := Label.new()
 	cap_reset_lbl.text = "Resets at midnight"
@@ -649,14 +662,16 @@ func _add_cap_bar(vbox: VBoxContainer, pct: float, earned: int, cap_max: int, re
 	var prog_hbox := HBoxContainer.new()
 	vbox.add_child(prog_hbox)
 
+	if _stat_labels.has("cap_title") and is_instance_valid(_stat_labels["cap_title"]):
+		(_stat_labels["cap_title"] as Label).text = "Daily %s Earned" % _cur()
 	var prog_lbl := Label.new()
-	prog_lbl.text = "%d of %d NIM" % [earned, cap_max]
+	prog_lbl.text = "%d of %d %s" % [earned, cap_max, _cur()]
 	prog_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	UITheme.apply_label(prog_lbl, _C_MID, int(ref * 0.024))
 	prog_hbox.add_child(prog_lbl)
 
 	var pct_lbl := Label.new()
-	pct_lbl.text = "%d NIM" % int(pct * cap_max) if not is_full else "FULL"
+	pct_lbl.text = "%d %s" % [int(pct * cap_max), _cur()] if not is_full else "FULL"
 	UITheme.apply_label(pct_lbl, Color(0.820, 0.180, 0.120) if is_full else _C_BROWN, int(ref * 0.024))
 	prog_hbox.add_child(pct_lbl)
 
@@ -1027,7 +1042,7 @@ func _build_rewards(rewards: Array) -> void:
 
 		# Amount
 		var amt_lbl := Label.new()
-		amt_lbl.text = "%.5f NIM" % amount
+		amt_lbl.text = ("%.5f NIM" % amount) if _is_nimiq_mode() else ("%d Coins" % int(roundf(amount)))
 		UITheme.apply_label(amt_lbl, _C_ORANGE, int(ref * 0.026))
 		amt_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(amt_lbl)
@@ -1267,7 +1282,9 @@ func _fetch_and_watch(session_id: String, btn: Button) -> void:
 		if log_bytes.is_empty():
 			return
 
-		emit_signal("replay_requested", seed, log_bytes, char_idx, nickname, player_seed, gyro_active)
+		var cos_v = data.get("cosmetics", {})
+		var cos_d : Dictionary = cos_v if cos_v is Dictionary else {}
+		emit_signal("replay_requested", seed, log_bytes, char_idx, nickname, player_seed, gyro_active, cos_d)
 		hide_panel.call_deferred()
 	)
 

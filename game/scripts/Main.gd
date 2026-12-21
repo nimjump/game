@@ -60,10 +60,6 @@ var _damage_volume  := 0.90
 # ── Vibration tracking ─────────────────────────────────────────────
 var _prev_lives : int = 3   # detect damage by lives decrease
 
-# Carries a VS room id across a reload_current_scene() on NATIVE builds (web
-# uses the "?vs=" URL param instead). Set when "Play Again" is pressed after a
-# VS match; consumed once on the next boot to open that room's result screen.
-static var _pending_vs_result_room : String = ""
 # Carries the auth token across a "Play Again" reload_current_scene() —
 # see the restart_btn handler and _ready() for why this exists.
 static var _cached_auth_token_for_reload : String = ""
@@ -81,12 +77,6 @@ static var _cached_auth_token_for_reload : String = ""
 # one instead of racing its own auth restore.
 static var _cached_nimiq_address_for_reload : String = ""
 
-# The VS room id of the run currently on the game-over screen. Captured in
-# show_game_over() while _gm.vs_room_id is STILL set — the background LOCAL
-# session that spins up right after game-over clears vs_room_id, so reading it
-# at "View Result" press time gives "" and drops the player on the home menu.
-var _last_go_vs_room_id : String = ""
-
 var _hud        : CanvasLayer
 var _go_panel   : PanelContainer
 var _replay_bar : CanvasLayer
@@ -97,27 +87,26 @@ var _bg_index   : int = -1
 var _bg_fading  : bool = false
 var _bg_selected : int = 0      # user-selected fixed background
 var _bg_auto     : bool = true  # true → oyun biome'a göre otomatik değiştirir
+var _ny_theme_enabled : bool = true
+var _ny_backdrop      : Control = null
+var _ny_snow_layer    : CanvasLayer = null
+var _ny_snow          : Control = null
+var _ny_garland       : Control = null
 
 var _score_display : _DigitDisplay
 var _nimiq_display : _DigitDisplay
 var _final_display  : _DigitDisplay
 var _go_score_label : Label
 var _height_display : _DigitDisplay
-var _srv_score_display : _DigitDisplay
 var _go_stats_lbl      : Label = null
+var _go_coins_cap_lbl  : Label = null
+var _last_go_coins     : int = 0
 
 var _gm         : Node2D
 var _cam        : Camera2D
 var _player     : CharacterBody2D
 var _life_icons : Array[TextureRect] = []
 var _life_panel : PanelContainer = null   # bottom-left hearts panel — shifted up while _replay_bar is open (see _build_replay_bar/_exit_replay_ui)
-
-var _claim_lbl    : Label
-var _claim_btn    : Button
-var _claim_status : Label
-var _session_id   : String = ""
-var _claim_flagged := false
-var _claim_done    := false
 
 var _ui_layer : CanvasLayer
 var _ui_root  : Control
@@ -127,6 +116,8 @@ var _settings_popup    : Control
 var _settings_dim      : ColorRect  # full-rect input-blocking dimmer inside _settings_popup
 var _settings_rebuilding := false  # re-entrancy guard for _rebuild_settings_if_open()
 var _settings_closing    := false  # true while _close_settings()'s fade-out tween is running
+var _return_countdown_active := false  # true while 3-2-1-GO return-to-game countdown is animating
+var _focus_paused_run        := false  # true when active run auto-froze on tab/app background
 var _nick_overlay      : Control   # tam ekran nickname düzenleme overlay'i
 var _onboarding_overlay : Control = null   # ilk açılışta bir kez gösterilen "nasıl oynanır" katmanı
 # BUG FIX: this overlay used to live inside _ui_root/_ui_layer. On web, the
@@ -163,7 +154,7 @@ var _shop_popup_shown : bool = false   # session lock: one popup per page load
 # the onboarding/Deep-Space cards, so it is deliberately NOT stored in
 # localStorage. Flip to false to make it once-ever-per-device instead; the
 # localStorage gate for that (`nj_shop_popup_seen`) is already wired up below.
-const SHOP_POPUP_EVERY_LAUNCH := true
+const SHOP_POPUP_EVERY_LAUNCH := false
 
 var _streak_badge      : Control = null   # lobide sürekli görünen "🔥 N" streak rozeti
 var _streak_badge_lbl  : Label   = null
@@ -172,10 +163,13 @@ var _streak_badge_lbl  : Label   = null
 # owns the actual claim flow. Main.gd only tracks enough state to show the
 # small "+N.NN" hint on the corner badge itself, fetched via GET
 # /backend/streak/status (_fetch_streak_status).
+var _streak_claimable_chests := 0
 var _streak_claimable_nim   := 0.0
 var _streak_already_claimed := false
 var _streak_preview_day     := 1   # day a claim right now would land on — see _update_streak_badge's doc comment
-var _streak_claim_hint_lbl  : Label = null   # small "+N.NN" hint shown on the badge when something's claimable
+var _streak_claim_hint_lbl  : Label = null   # small "CLAIM!" hint shown on the badge when something's claimable
+var _streak_status_fetched_tok : String = ""
+var _has_touch_device       : int = -1   # -1=unknown, 0=desktop (skip 60Hz gyro JS hop), 1=touch
 var _sound_toggle      : CheckButton
 var _volume_slider     : HSlider
 var _sound_icon        : TextureRect
@@ -197,11 +191,23 @@ var _last_hud_shield_on   : bool   = false
 var _last_hud_mirror_on   : bool   = false
 var _last_hud_eq_on       : bool   = false
 var _last_hud_drunk_on    : bool   = false
+var _last_hud_magnet_on   : bool   = false
+var _last_hud_magnet_tmax : int    = 0
+var _last_hud_boots_on    : bool   = false
+var _last_hud_boots_tmax  : int    = 0
+var _last_hud_star_on     : bool   = false
+var _last_hud_star_tmax   : int    = 0
+var _last_hud_speed_on    : bool   = false
+var _last_hud_speed_tmax  : int    = 0
 
 # MN-05: preloaded powerup textures (avoids runtime load() inside update_powerup_hud)
 const _TEX_POWERUP_JETPACK  := preload("res://assets/items/powerup_jetpack.png")
 const _TEX_POWERUP_WINGS    := preload("res://assets/items/powerup_wings.png")
 const _TEX_POWERUP_BUBBLE   := preload("res://assets/items/powerup_bubble.png")
+const _TEX_POWERUP_MAGNET   := preload("res://assets/items/hud_powerup_magnet.png")
+const _TEX_POWERUP_BOOTS    := preload("res://assets/items/hud_powerup_boots.png")
+const _TEX_POWERUP_STAR     := preload("res://assets/items/hud_powerup_star.png")
+const _TEX_POWERUP_SPEED    := preload("res://assets/items/hud_powerup_speed.png")
 const _TEX_DEBUFF_MIRROR    := preload("res://assets/items/debuff_mirror.png")
 const _TEX_DEBUFF_EARTHQUAKE:= preload("res://assets/items/debuff_earthquake.png")
 const _TEX_DEBUFF_DRUNK     := preload("res://assets/items/debuff_drunk.png")
@@ -219,13 +225,22 @@ var _start_btns_sab_at_build : float = 0.0  # _safe_area_bottom value baked into
 											 # _settings_btn's offsets at the moment they were
 											 # built — lets _reposition_start_buttons() apply just
 											 # the delta instead of re-deriving the whole layout
-var _vs_panel      : CanvasLayer = null
-var _customize_panel : CanvasLayer = null   # hat/glasses/outfit/shoes shop — see CustomizePanel.gd
-# Cosmetics feature switch — OFF for now (placeholder art wasn't good enough,
-# menu entry point hidden until real art exists). Backend/CustomizePanel.gd/
-# Player.gd overlay code all still there, untouched — flip this back to true
-# to bring the whole feature back with no other changes needed.
-const _COSMETICS_ENABLED := false
+var _customize_panel : CanvasLayer = null
+const _COSMETICS_ENABLED := true
+
+# ── Server-Authoritative Profile, Inventory & Chest State ──────────
+var _profile_data         : Dictionary = {}
+var _unlocked_chars       : Array      = [0]
+var _equipped_cosmetics   : Dictionary = {}
+var _chests_count         : int        = 0
+var _nim_balance          : int        = 0
+var _boss_kill_reward_nim : float      = 5.0
+var _inventory_btn        : Button     = null
+var _inventory_lbl      : Label      = null
+var _go_chest_btn       : Button     = null
+var _go_reward_lbl      : Label      = null
+var _biome_banner_layer : CanvasLayer = null
+var _biome_banner_tw    : Tween      = null
 
 var _backend_ok    : bool   = true   # no longer used for ping — always true
 var _ping_retry_timer: SceneTreeTimer = null  # auto-retry handle
@@ -279,12 +294,6 @@ var _auth_token     : String:
 	get: return _nimiq_bridge.auth_token if is_instance_valid(_nimiq_bridge) and _nimiq_bridge.auth_token != "" else _auth_token_local
 	set(v): _auth_token_local = v
 
-var _vs_badge_lbl   : Label = null   # red "it's your turn" count on the VS tab
-var _vs_badge_timer : Timer = null   # polls the pending-count endpoint
-var _vs_countdown_pending := false   # true while a VS round's level is built but
-									 # frozen behind the 3-2-1 countdown, so
-									 # _on_gm_ready must NOT auto-activate the
-									 # player yet (we activate on "GO" instead)
 var _player_nickname: String = ""  # chosen display name (from /backend/nickname)
 var _nickname_cooldown_end: int = 0 # unix: can't change nickname until this
 var _avatar_tex     : ImageTexture = null
@@ -490,27 +499,25 @@ func _reposition_start_buttons() -> void:
 	if is_instance_valid(_nimshop_btn):
 		_nimshop_btn.offset_top    -= delta
 		_nimshop_btn.offset_bottom -= delta
+	if is_instance_valid(_inventory_btn):
+		_inventory_btn.offset_top    -= delta
+		_inventory_btn.offset_bottom -= delta
 	_start_btns_sab_at_build = _safe_area_bottom
 
 # ── Mobile control mode ────────────────────────────────────────────
 # "tap"  = tap left/right half of screen
 # "gyro" = tilt device to control
-var _control_mode       : String  = "tap"   # default: tap
-# TUNING (widened per player feedback — holding the phone dead-center still
-# triggered left/right flips from ordinary hand tremor): was 5.0. At the
-# default sensitivity (1.5 below) the ACTUAL trigger angle is this divided by
-# sensitivity — 5.0/1.5 ≈ 3.3° was genuinely tight enough for a resting-hand
-# tremor to cross it. 8.0/1.5 ≈ 5.3° to trigger, ≈2.7° hysteresis-release
-# (same 0.5x ratio as before) gives noticeably more "hold still" tolerance
-# before a turn registers, while a real deliberate tilt still triggers fast.
-# Single source of truth for all three duplicated threshold formulas (web JS
-# fallback, web JS live value sent via _ensure_gyro_js, native fallback).
-const GYRO_BASE_THRESHOLD_DEG := 8.0
+var _control_mode       : String  = "gyro"  # primary mobile mode: gyro (desktop auto-falls back gracefully)
+# Crisp gyro threshold: 4.5° / sensitivity (at 1.5 sens -> ~3.0° trigger, ~1.7° release)
+# Combined with complementary rotationRate + gravity atan2 fusion so hand jitter is
+# rejected while deliberate tilts trigger with near-zero latency.
+const GYRO_BASE_THRESHOLD_DEG := 4.5
 var _gyro_sensitivity   : float   = 1.5     # gyro sensitivity (0.5–3.0)
 var _gyro_auto_calib    : bool    = true    # auto-zero on start
-var _gyro_dead_zone     : float   = 0.08    # threshold — below this is treated as 0
+var _gyro_dead_zone     : float   = 0.06    # threshold — below this is treated as 0
 var _gyro_baseline      : float   = 0.0     # manual calibration reference
 var _native_touch_x     : float   = -1.0    # native mobile: active touch X position (-1 = none)
+var _boss_fire_pending  : bool    = false   # one-shot tap/click/key latch for Boss upward shot
 
 
 func _ready() -> void:
@@ -628,12 +635,17 @@ func _ready() -> void:
 				// _tapPendingDir latches the touchstart side as a one-shot
 				// flag that survives until _getTapDir() actually consumes it.
 				window._tapPendingDir = 0;
+				window._bossFirePending = false;
 				document.addEventListener('touchstart', function(e) {
 					window._activeTouches = [];
 					for (var i = 0; i < e.touches.length; i++)
 						window._activeTouches.push(e.touches[i].clientX);
 					if (e.touches.length > 0)
 						window._tapPendingDir = (e.touches[0].clientX > window.innerWidth * 0.5) ? 1 : -1;
+					window._bossFirePending = true;
+				}, {passive: true});
+				document.addEventListener('mousedown', function(e) {
+					if (e.button === 0) window._bossFirePending = true;
 				}, {passive: true});
 				document.addEventListener('touchmove', function(e) {
 					window._activeTouches = [];
@@ -696,105 +708,67 @@ func _ready() -> void:
 			// change on typical hardware, only a consistency fix on atypical
 			// hardware. (alpha = 1 - e^(-dt/tau); solving alpha=0.5 at
 			// dt=1/60s gives tau = (1/60)/ln(2) ≈ 0.02405s.)
-			var GYRO_EMA_TAU_S     = 0.02405;
-			// Calibration window: 400ms post-start grace (unchanged — see the
-			// existing grace-window bug-fix comment below) + a 250ms sampling
-			// window, matching the ~250ms the old "15 events @ 60Hz" scheme
-			// took on the hardware it was tuned against — again a consistency
-			// fix, not a retune.
-			var GYRO_CALIB_GRACE_MS  = 400;
-			var GYRO_CALIB_WINDOW_MS = 250;
+			var GYRO_EMA_TAU_S     = 0.015;
+			var GYRO_CALIB_GRACE_MS  = 280;
+			var GYRO_CALIB_WINDOW_MS = 220;
+			window._gyroFusedAngle = 0;
+			window._gyroAngRate    = 0;
+			window._recenterGyro = function() {
+				window._gyroBase = window._gyroSmooth || 0;
+				window._gyroCalibDone = true;
+				window._gyroDir = 0;
+			};
 			window._startGyroListener = function() {
 				if (window._gyroListenerSet) return;
 				window._gyroListenerSet = true;
-				// BUG FIX: "calibration takes whatever tilt the phone happens to
-				// be at the instant I press Play as zero". The listener typically
-				// (re)starts right around a user gesture (switching to gyro mode
-				// in Settings, or granting the iOS motion-permission prompt —
-				// both commonly happen in the same breath as tapping Play), and
-				// the "first 15 events" calibration below used to start counting
-				// from the VERY FIRST devicemotion event after that (fires within
-				// ~15-250ms) — still mid-gesture, phone tilted toward wherever the
-				// player's thumb just reached to tap the screen, not the relaxed
-				// two-handed angle they actually hold it at a moment later.
-				// Recording a start timestamp and skipping samples for the first
-				// 400ms lets that transient settle before anything counts toward
-				// the baseline.
 				var _listenerStartMs = Date.now();
-				// Arm the time-windowed calibration (see the doc comment above
-				// GYRO_EMA_TAU_S/GYRO_CALIB_*): reset the accumulators and mark
-				// the window as "in progress" so the handler below actually
-				// collects samples for it. Also re-armed by the Settings
-				// "Auto Set" button on manual recalibration.
 				window._gyroCalibStartMs = _listenerStartMs;
 				window._gyroCalibSum     = 0;
 				window._gyroCalibDt      = 0;
 				window._gyroCalibDone    = false;
 				window._gyroLastEventMs  = 0;
-				// BUG FIX (iOS'ta gyro ters hareket ediyordu): iOS Safari/WebKit's
-				// devicemotion.accelerationIncludingGravity reports the OPPOSITE sign
-				// on the x-axis compared to Chrome/Android for the exact same physical
-				// tilt — this is a long-documented WebKit quirk (not a fusion/filter
-				// difference like the deviceorientation-vs-devicemotion choice above,
-				// a genuinely flipped axis convention between engines). The negation a
-				// few lines below was tuned against Chrome/Android, where it correctly
-				// fixes "tilt right -> moves left"; applying that same negation on iOS
-				// flips a CORRECT raw reading into a backwards one. Branch by platform
-				// so each gets the sign that actually matches physical tilt direction.
 				var _gyroIsIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
 				window.addEventListener('devicemotion', function(e) {
 					var acc = e.accelerationIncludingGravity;
 					if (!acc || acc.x === null || acc.x === undefined) return;
-					// BUG FIX (sağ/sol ters algılanıyordu): accelerationIncludingGravity
-					// is the accelerometer's REACTION force against gravity — tilting the
-					// device's right edge DOWN makes acc.x go NEGATIVE (the sensor reads
-					// the force pushing back "up", which points toward the device's local
-					// -X once the +X edge is the one dipping toward the ground). The
-					// native fallback below uses Godot's Input.get_gravity().x, which is
-					// the opposite convention on purpose (it's gravity's own direction,
-					// not the reaction against it) — tilting right there gives a
-					// POSITIVE value. Without the negation here, tilting right produced
-					// gyroDir = -1 (read as "move left") while every other control
-					// scheme (tap, keyboard, native gyro) treats +1 = right / -1 = left.
-					// Negating acc.x brings the web path in line with that convention —
-					// EXCEPT on iOS, whose own acc.x already comes in with the opposite
-					// sign to begin with (see _gyroIsIOS comment above), so iOS skips
-					// the negation and uses the raw value directly.
-					var g = (_gyroIsIOS ? 1 : -1) * (acc.x / 9.8) * 90.0;
-					window._gyroRaw = g;
-					// BUG FIX (iOS'ta sağ/sol takılıyor, sıçrıyordu): raw
-					// accelerationIncludingGravity is genuinely noisier on iOS/
-					// WebKit than the fused deviceorientation angle we deliberately
-					// moved away from for latency (see LATENCY FIX above) — a hand
-					// tremor, phone vibration, or just holding it loosely produces
-					// single-sample spikes that used to go straight into `tilted`
-					// and could flip _gyroDir back and forth every other frame
-					// (character stutters/spins in place). A light EMA low-pass here
-					// smooths those spikes out.
-					//
-					// TIME-BASED (bug fix, see GYRO_EMA_TAU_S doc comment above):
-					// alpha is now derived from actual elapsed time since the last
-					// sample (dt) instead of being a flat 0.5-per-event blend, so
-					// the smoothing has the same real-world responsiveness whether
-					// this device's devicemotion fires at 15Hz or 200Hz. dt is
-					// clamped to a sane max so a stale reading after a long gap
-					// (tab backgrounded, sensor hiccup, app resume) doesn't get
-					// treated as if it just arrived at full weight.
 					var _now = Date.now();
 					var _dt = window._gyroLastEventMs ? (_now - window._gyroLastEventMs) / 1000 : (1 / 60);
 					if (_dt <= 0) _dt = 1 / 60;
 					if (_dt > 0.25) _dt = 0.25;
 					window._gyroLastEventMs = _now;
-					var _emaAlpha = 1 - Math.exp(-_dt / GYRO_EMA_TAU_S);
-					window._gyroSmooth = window._gyroSmooth + (g - window._gyroSmooth) * _emaAlpha;
-					// TIME-WINDOWED calibration (bug fix, see doc comment above):
-					// was "average the first 15 events" — now averages over a fixed
-					// WALL-CLOCK window instead (400ms post-start grace, then a
-					// 250ms sampling window), dt-weighted so a device that happens
-					// to fire devicemotion twice as often doesn't get twice the
-					// influence per sample. Converges to the same real-time result
-					// (~650ms after listener start) regardless of this device's
-					// actual sensor rate.
+
+					// Orientation-aware gravity projection -> true tilt angle in degrees via atan2
+					var sign = _gyroIsIOS ? 1 : -1;
+					var ax = sign * (acc.x || 0);
+					var ay = sign * (acc.y || 0);
+					var az = (acc.z || 0);
+					var ang = (screen.orientation && typeof screen.orientation.angle === 'number')
+						? screen.orientation.angle : (window.orientation || 0);
+					var gx = ax, gy = ay;
+					if (ang === 90) { gx = ay; gy = -ax; }
+					else if (ang === -90 || ang === 270) { gx = -ay; gy = ax; }
+					else if (ang === 180) { gx = -ax; gy = -ay; }
+					var g = Math.atan2(gx, Math.max(2.0, Math.hypot(gy, az))) * (180.0 / Math.PI);
+					g = Math.max(-55, Math.min(55, g));
+					window._gyroRaw = g;
+
+					// Complementary fusion with true gyroscope rotationRate (rejects lateral hand-shake spikes!)
+					var rr = e.rotationRate;
+					var rate = 0;
+					if (rr && typeof rr.gamma === 'number' && !isNaN(rr.gamma)) {
+						var rRaw = (ang === 90) ? (rr.beta || 0) : ((ang === -90 || ang === 270) ? -(rr.beta || 0) : (rr.gamma || 0));
+						// Convert rad/s if Safari quirk vs deg/s (standard W3C is deg/s)
+						rate = Math.max(-360, Math.min(360, rRaw));
+						window._gyroAngRate = rate;
+						window._gyroFusedAngle = 0.84 * (window._gyroFusedAngle + rate * _dt) + 0.16 * g;
+						var _emaAlpha = 1 - Math.exp(-_dt / GYRO_EMA_TAU_S);
+						window._gyroSmooth = window._gyroSmooth + (window._gyroFusedAngle - window._gyroSmooth) * _emaAlpha;
+					} else {
+						window._gyroAngRate = 0;
+						var _emaAlpha2 = 1 - Math.exp(-_dt / GYRO_EMA_TAU_S);
+						window._gyroSmooth = window._gyroSmooth + (g - window._gyroSmooth) * _emaAlpha2;
+					}
+
 					if (!window._gyroCalibDone) {
 						var _sinceStart = _now - window._gyroCalibStartMs;
 						if (_sinceStart >= GYRO_CALIB_GRACE_MS) {
@@ -809,23 +783,11 @@ func _ready() -> void:
 							}
 						}
 					}
-					var tilted = window._gyroSmooth - window._gyroBase;
-					// TUNING: was 3.5°, then 5.0° — both still twitchy in practice on
-					// a real phone (ordinary hand tremor holding it dead-center was
-					// enough to flip direction on its own). Bumped to
-					// GYRO_BASE_THRESHOLD_DEG (8.0, with the same 0.5x hysteresis
-					// ratio) — a more deliberate tilt is needed to trigger a turn,
-					// while the ramp in Player.gd's simulate_tick() still keeps the
-					// actual speed change smooth once triggered. Purely a live-input
-					// feel tweak — the discretized -1/0/1 direction is all that ever
-					// gets recorded, so this has zero effect on replay determinism
-					// (see Player.gd's set_gyro_control_active doc comment for the
-					// actual determinism boundary).
-					// 8.0 fallback here must match GYRO_BASE_THRESHOLD_DEG below —
-					// only used if _ensure_gyro_js() hasn't run yet (shouldn't
-					// normally happen, defense-in-depth default).
-					var thr    = window._gyroThreshold || 8.0;
-					var nthr   = thr * 0.5;
+					// Predictive tilt-rate lead: turning the wrist responds immediately without waiting
+					// for full angle crossover, while leveling stops sharply!
+					var tilted = (window._gyroSmooth - window._gyroBase) + window._gyroAngRate * 0.028;
+					var thr    = window._gyroThreshold || 4.5;
+					var nthr   = thr * 0.56;
 					if (window._gyroDir !== 0 && Math.abs(tilted) < nthr)
 						window._gyroDir = 0;
 					else if (tilted >  thr) window._gyroDir =  1;
@@ -889,6 +851,13 @@ func _ready() -> void:
 				window._tapPendingDir = 0;
 				return pending;
 			};
+			window._consumeBossFire = function(){
+				if (window._bossFirePending) {
+					window._bossFirePending = false;
+					return 1;
+				}
+				return 0;
+			};
 		""", true)
 		_js_window = JavaScriptBridge.get_interface("window")
 
@@ -909,6 +878,7 @@ func _ready() -> void:
 	_build_start_ui()
 	_init_game()
 	_apply_audio_settings()
+	_ensure_backend_session()
 	# BUG FIX: this used to auto-probe the Nimiq Pay app on EVERY web visit by
 	# injecting a hidden <iframe src="nimiqpay://..."> — a custom, unregistered
 	# URL scheme. Inside the real Nimiq Pay app that scheme is presumably known
@@ -930,15 +900,6 @@ func _ready() -> void:
 			"(function(){ var m = location.search.match(/[?&]replay=([^&]+)/); return m ? decodeURIComponent(m[1]) : ''; })()", true))
 		if session_id != "" and session_id != "null":
 			_web_fetch_and_start_replay(session_id)
-
-		# NOTE: VS invite links are handled by _check_vsroom_deeplink() (called
-		# from _ready(), see below) via the real "?vsroom=<id>" param that the
-		# backend actually generates (vsRoomInviteURL in vsroom.go). This used
-		# to also have a second, separate "?vs=<id>" handler here that called
-		# a function (_on_vs_pressed_with_invite) which never existed anywhere
-		# in this file — dead/orphaned code from an earlier iteration, and no
-		# real invite link has ever used "?vs=". Removed rather than fixed
-		# forward, since _check_vsroom_deeplink() already covers this fully.
 
 
 func _web_fetch_and_start_replay(session_id: String) -> void:
@@ -972,10 +933,154 @@ func _web_fetch_and_start_replay(session_id: String) -> void:
 		if raw.is_empty():
 			push_warning("[WEB_REPLAY] base64 decode failed")
 			return
+		var cos_v = d.get("cosmetics", {})
+		var cos_d : Dictionary = cos_v if cos_v is Dictionary else {}
 		print("[WEB_REPLAY] starting replay seed=%d char=%d bytes=%d" % [seed_val, char_idx, raw.size()])
-		await _start_replay(seed_val, raw, char_idx, "web", 0, "", "", gyro_active)
+		await _start_replay(seed_val, raw, char_idx, "web", 0, "", "", gyro_active, cos_d)
 	)
 	http.request(ApiConfig.sign_url(url))
+
+
+## Bootstraps or restores the server-signed Bearer session (never storing
+## tokens in localStorage; uses server HttpOnly cookie across full page reloads
+## and in-memory static cache across scene reloads).
+func _ensure_backend_session() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var http := HTTPRequest.new()
+	http.timeout = 10.0
+	add_child(http)
+	var _alive : WeakRef = weakref(self)
+	http.request_completed.connect(ApiConfig.check_clock_skew)
+	http.request_completed.connect(func(result, code, _h, body):
+		if not is_instance_valid(http): return
+		http.queue_free()
+		if _alive.get_ref() == null: return
+		if result == HTTPRequest.RESULT_SUCCESS and code == 200:
+			var j := JSON.new()
+			if j.parse(body.get_string_from_utf8()) == OK:
+				var d = j.get_data()
+				if d is Dictionary and bool(d.get("ok", false)):
+					var tok := str(d.get("token", ""))
+					if tok != "" and _auth_token == "":
+						_auth_token = tok
+					var prof = d.get("profile", {})
+					if prof is Dictionary and not prof.is_empty():
+						_apply_server_profile(prof)
+					_sync_panels()
+	)
+	var headers := PackedStringArray(["Content-Type: application/json"])
+	if _auth_token != "":
+		headers.append("Authorization: Bearer " + _auth_token)
+	var payload := JSON.stringify({"nickname": _player_nickname})
+	http.request(ApiConfig.sign_url(BACKEND_URL + "/backend/auth/session"), headers, HTTPClient.METHOD_POST, payload)
+
+
+func _apply_server_profile(prof: Dictionary) -> void:
+	_profile_data = prof
+	var addr := str(prof.get("address", ""))
+	if addr != "" and nimiq_address == "":
+		nimiq_address = addr
+	var nick := str(prof.get("nickname", ""))
+	if nick != "":
+		_player_nickname = nick
+	var uc = prof.get("unlocked_chars", [0])
+	if uc is Array and not uc.is_empty():
+		_unlocked_chars = uc
+	var sel_c := int(prof.get("selected_char", 0))
+	if _unlocked_chars.has(sel_c) or _unlocked_chars.has(float(sel_c)):
+		_char_index = clampi(sel_c, 0, CHAR_NAMES.size() - 1)
+	else:
+		_char_index = 0
+	var eq = prof.get("equipped", {})
+	if eq is Dictionary:
+		_equipped_cosmetics = eq
+	_chests_count = int(prof.get("chests", _chests_count))
+	_nim_balance  = int(prof.get("nim_balance", _nim_balance))
+	if is_instance_valid(_customize_panel) and _customize_panel.has_method("apply_profile"):
+		_customize_panel.call("apply_profile", prof)
+	if is_instance_valid(_player):
+		if _player.has_method("set_char"):
+			_player.call("set_char", _char_index)
+		if _player.has_method("set_cosmetics"):
+			_player.call("set_cosmetics", _equipped_cosmetics)
+	if is_instance_valid(_char_lbl):
+		_char_lbl.text = "%s" % CHAR_NAMES[_char_index]
+	_update_inventory_badge()
+	_update_go_chest_cta(0)
+
+
+func _is_nimiq_mode() -> bool:
+	var srv_mode := str(_profile_data.get("mode", ""))
+	if srv_mode == "nimiq_pay":
+		return true
+	if srv_mode == "store":
+		return false
+	if OS.has_feature("web"):
+		var inside = JavaScriptBridge.eval("window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : false", true)
+		if bool(inside):
+			return true
+	return nimiq_address.begins_with("NQ")
+
+
+func _currency_label() -> String:
+	return "NIM" if _is_nimiq_mode() else "Coins"
+
+
+func _apply_new_year_theme() -> void:
+	NewYearTheme.enabled = _ny_theme_enabled
+	if is_instance_valid(_ny_backdrop):
+		_ny_backdrop.visible = _ny_theme_enabled
+	if is_instance_valid(_ny_snow):
+		_ny_snow.visible = _ny_theme_enabled
+	if is_instance_valid(_ny_garland):
+		_ny_garland.visible = _ny_theme_enabled
+	if is_instance_valid(_player) and _player.has_method("_sync_cosmetic_anim_pose"):
+		_player.call("_sync_cosmetic_anim_pose")
+
+
+func _update_inventory_badge() -> void:
+	if is_instance_valid(_inventory_lbl):
+		if _chests_count > 0:
+			var w := "Chest" if _chests_count == 1 else "Chests"
+			_inventory_lbl.text = "Inventory  (%d %s)" % [_chests_count, w]
+		else:
+			_inventory_lbl.text = "Inventory"
+
+
+func _update_go_chest_cta(earned_this_run: int = 0) -> void:
+	if is_instance_valid(_go_reward_lbl):
+		if earned_this_run > 0:
+			var w := "CHEST" if earned_this_run == 1 else "CHESTS"
+			_go_reward_lbl.text = "+%d TREASURE %s EARNED!" % [earned_this_run, w]
+			_go_reward_lbl.visible = true
+		else:
+			_go_reward_lbl.visible = false
+	if is_instance_valid(_go_chest_btn):
+		if _chests_count > 0:
+			_go_chest_btn.text = "OPEN CHEST (%d)" % _chests_count
+			_go_chest_btn.visible = true
+		else:
+			_go_chest_btn.visible = false
+
+
+func on_submit_reward(resp_data: Dictionary) -> void:
+	var earned := int(resp_data.get("chests_earned", 0))
+	var prof = resp_data.get("profile", {})
+	if prof is Dictionary and not prof.is_empty():
+		_apply_server_profile(prof)
+	else:
+		if resp_data.has("chests_total"):
+			_chests_count = int(resp_data.get("chests_total", _chests_count))
+			_update_inventory_badge()
+	_update_go_chest_cta(earned)
+	if earned > 0:
+		play_sfx("chest_pickup")
+
+
+func show_biome_banner(_biome_id: String) -> void:
+	# Disabled per user UX request — background transitions without screen-blocking banner.
+	return
 
 
 ## Headless server replay: parse args, simulate, write JSON result file, quit.
@@ -1067,6 +1172,9 @@ func _run_server_replay(args: PackedStringArray) -> void:
 				_ri += 3
 			else:
 				break  # truncated marker at end of buffer — stop cleanly
+			continue
+		if b == 0x03:
+			_ri += 1
 			continue
 		_total_ticks += max(1, (b >> 2) & 0x3F)
 		_ri += 1
@@ -1273,6 +1381,9 @@ func _run_server_worker() -> void:
 				else:
 					break  # truncated marker at end of buffer — stop cleanly
 				continue
+			if b == 0x03:
+				_ri += 1
+				continue
 			_total_ticks += max(1, (b >> 2) & 0x3F)
 			_ri += 1
 
@@ -1378,13 +1489,15 @@ func _sync_panels() -> void:
 		if _nimiq_bridge.auth_token    != "": _auth_token      = _nimiq_bridge.auth_token
 		if _nimiq_bridge.auth_expires_at > 0: nimiq_expires_at = _nimiq_bridge.auth_expires_at
 
+	var prof_addr : String = str(_profile_data.get("address", "")) if not _profile_data.is_empty() else ""
 	var pid : String = nimiq_address if nimiq_address != "" else \
-		(_nimiq_bridge.auth_player_id if is_instance_valid(_nimiq_bridge) else "")
+		(prof_addr if prof_addr != "" else \
+		(_nimiq_bridge.auth_player_id if is_instance_valid(_nimiq_bridge) else ""))
 	var token      : String = _auth_token
 	var has_wallet : bool   = nimiq_address != ""
 	var authed     : bool   = token != ""
 
-	for panel in [_leaderboard_panel, _quest_panel, _stats_panel, _vs_panel, _customize_panel, _streak_panel, _profile_card_panel]:
+	for panel in [_leaderboard_panel, _quest_panel, _stats_panel, _customize_panel, _streak_panel, _profile_card_panel]:
 		if not is_instance_valid(panel): continue
 		if panel.has_method("set_has_wallet"):     panel.call("set_has_wallet", has_wallet)
 		if panel.has_method("set_player_id"):      panel.call("set_player_id", pid)
@@ -1392,10 +1505,10 @@ func _sync_panels() -> void:
 		if panel.has_method("set_auth_attempted"): panel.call("set_auth_attempted", authed)
 		if panel.has_method("set_own_address"):    panel.call("set_own_address", nimiq_address)
 
-	# Auth state may have just changed (sign-in / expiry) — refresh the VS
-	# badge so it appears right after login instead of waiting for the poll.
-	if is_instance_valid(_vs_badge_lbl):
-		_fetch_vs_badge()
+	_update_streak_badge()
+	if _auth_token != "" and _streak_status_fetched_tok != _auth_token:
+		_streak_status_fetched_tok = _auth_token
+		_fetch_streak_status()
 
 	_rebuild_settings_if_open()
 
@@ -1548,9 +1661,6 @@ func _on_auth_success(token: String, player_id: String) -> void:
 	# Flush any pending score submits now that we're authed
 	if is_instance_valid(_gm) and _gm.has_method("flush_pending"):
 		_gm.call("flush_pending")
-	# NOTE: lobby seed reseed-if-guest is handled centrally by
-	# _maybe_refresh_lobby_seed(), called from _sync_panels() above — no
-	# need to call it again here separately.
 	_update_streak_badge()
 	_maybe_toast_streak()
 	_fetch_streak_status()
@@ -1571,102 +1681,91 @@ func _build_streak_badge() -> void:
 	_streak_badge.visible = false   # revealed by _update_streak_badge() once we actually know the count
 	_streak_badge.anchor_left = 0.0; _streak_badge.anchor_right = 0.0
 	_streak_badge.anchor_top  = 0.0; _streak_badge.anchor_bottom = 0.0
-	_streak_badge.offset_left = int(_p(0.030))
-	_streak_badge.offset_top  = int(_p(0.030))
-	# CHANGED FROM IGNORE: tapping the badge now opens StreakPanel.gd (an
-	# actual openable panel, same as the quest/leaderboard/stats icons) —
-	# see _on_streak_badge_input / _open_streak_panel.
+	_streak_badge.offset_left = int(_p(0.022))
+	_streak_badge.offset_top  = int(_ph(0.048))
 	_streak_badge.mouse_filter = Control.MOUSE_FILTER_STOP
+	_streak_badge.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_streak_badge.gui_input.connect(_on_streak_badge_input)
 	_streak_badge.z_index = 15   # above the lobby background, below popups (20+)
+
 	var badge_st := StyleBoxFlat.new()
-	badge_st.bg_color = Color(0.220, 0.130, 0.060, 0.82)
-	# SIZE FIX: scaled ~1.3x from the original sizing, then another ~1.1x on
-	# top per follow-up feedback (~1.43x original overall) — corner radius,
-	# margins, icon, and both labels below.
-	badge_st.set_corner_radius_all(int(_p(0.057)))
-	badge_st.content_margin_left   = _p(0.034)
-	badge_st.content_margin_right  = _p(0.034)
-	badge_st.content_margin_top    = _p(0.018)
-	badge_st.content_margin_bottom = _p(0.018)
+	badge_st.bg_color = Color(0.995, 0.955, 0.855, 0.98)
+	badge_st.border_color = Color(0.840, 0.500, 0.100)
+	badge_st.set_border_width_all(2)
+	badge_st.border_width_bottom = 4
+	badge_st.set_corner_radius_all(12)
+	badge_st.shadow_color = Color(0.18, 0.10, 0.04, 0.24)
+	badge_st.shadow_size = 6
+	badge_st.shadow_offset = Vector2(0, 2)
+	badge_st.content_margin_left   = _p(0.014)
+	badge_st.content_margin_right  = _p(0.022)
+	badge_st.content_margin_top    = _p(0.011)
+	badge_st.content_margin_bottom = _p(0.011)
 	_streak_badge.add_theme_stylebox_override("panel", badge_st)
 	_ui_root.add_child(_streak_badge)
 
-	# BUG FIX: this used to be a single Label with "🔥 N" as raw text. The
-	# pixel font has no emoji glyph and web has no system emoji font to fall
-	# back to (see the onboarding overlay's identical fix above) — on web
-	# this persistent, always-visible badge rendered as a tofu box + number
-	# instead of a flame + number. Split into an icon + a plain numeric Label.
-	# CONSISTENCY FIX: originally used "zap" here — but StatsPanel.gd's own
-	# streak card (the "Login Streak" tile in the stats grid) already uses
-	# "calendar" for this exact same concept, AND "zap" is already spoken
-	# for in that same stats grid as the "Kills" icon. Matching StatsPanel's
-	# choice here means the lobby badge and the stats screen now show the
-	# same icon for "streak" everywhere, instead of two different icons for
-	# one concept (and freeing "zap" from double-duty as both "streak" and
-	# "kills").
 	var badge_hb := HBoxContainer.new()
 	badge_hb.add_theme_constant_override("separation", int(_p(0.014)))
+	badge_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	badge_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_streak_badge.add_child(badge_hb)
-	badge_hb.add_child(UITheme.lucide_icon("calendar", int(_p(0.048)), Color(1.0, 0.85, 0.55)))
+
+	# Framed treasure chest emblem on the left (high contrast against sky)
+	var ic_frame := PanelContainer.new()
+	ic_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ic_frame.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var icst := StyleBoxFlat.new()
+	icst.bg_color = Color(0.280, 0.170, 0.080)
+	icst.border_color = Color(0.920, 0.660, 0.140)
+	icst.set_border_width_all(2)
+	icst.set_corner_radius_all(9)
+	icst.set_content_margin_all(4)
+	ic_frame.add_theme_stylebox_override("panel", icst)
+	badge_hb.add_child(ic_frame)
+
+	var chest_ic := TextureRect.new()
+	if ResourceLoader.exists("res://assets/items/treasure_chest.png"):
+		chest_ic.texture = load("res://assets/items/treasure_chest.png")
+	var csz := int(_p(0.052))
+	chest_ic.custom_minimum_size = Vector2(csz, csz)
+	chest_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	chest_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	chest_ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	chest_ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ic_frame.add_child(chest_ic)
+	_streak_badge.set_meta("chest_icon", chest_ic)
+
+	var txt_col := VBoxContainer.new()
+	txt_col.alignment = BoxContainer.ALIGNMENT_CENTER
+	txt_col.add_theme_constant_override("separation", 1)
+	txt_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge_hb.add_child(txt_col)
 
 	_streak_badge_lbl = Label.new()
-	_streak_badge_lbl.text = "0"
-	UITheme.apply_label(_streak_badge_lbl, Color(1.0, 0.85, 0.55), int(_p(0.046)))
-	badge_hb.add_child(_streak_badge_lbl)
+	_streak_badge_lbl.text = "DAILY GIFT"
+	_streak_badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UITheme.apply_label(_streak_badge_lbl, Color(0.760, 0.360, 0.060), int(_p(0.020)))
+	txt_col.add_child(_streak_badge_lbl)
 
-	# Claim hint — "+0.70" style, only visible when _streak_claimable_nim > 0
-	# and not yet claimed today (see _update_streak_claim_visual). A bright
-	# green so a claimable reward visually pops against the badge's warm
-	# orange/brown, same "something's waiting for you" language as an
-	# unclaimed-quest indicator elsewhere in the UI.
 	_streak_claim_hint_lbl = Label.new()
-	_streak_claim_hint_lbl.text = ""
-	_streak_claim_hint_lbl.visible = false
-	UITheme.apply_label(_streak_claim_hint_lbl, Color(0.55, 0.95, 0.55), int(_p(0.043)))
-	badge_hb.add_child(_streak_claim_hint_lbl)
-	# BUG FIX: "streak badge only shows up after I finish a match" — if
-	# _on_auth_success() fires (auth already resolved from a cached token)
-	# BEFORE this function ever runs (e.g. a very fast local/cached restore
-	# racing ahead of _build_start_ui() during startup), _update_streak_badge()
-	# early-returns because _streak_badge doesn't exist yet — and nothing
-	# calls it again until the NEXT auth event, which for an already-verified
-	# session may never happen again this visit. The only thing that DID
-	# happen to re-sync it was finishing a match and returning to the lobby,
-	# which rebuilds this badge via _build_start_ui() (see the calls added
-	# there for the resize/rotation version of this same bug). Sync right
-	# here too, unconditionally, so it's correct the instant the badge is
-	# built regardless of whether auth resolved before or after this point.
+	_streak_claim_hint_lbl.text = "DAY 1 · CLAIM!"
+	_streak_claim_hint_lbl.visible = true
+	_streak_claim_hint_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UITheme.apply_label(_streak_claim_hint_lbl, Color(0.140, 0.560, 0.220), int(_p(0.024)))
+	txt_col.add_child(_streak_claim_hint_lbl)
+
 	_update_streak_badge()
 	_fetch_streak_status()
 
 
-## Fills in and reveals the lobby streak badge. Shown as soon as we're
-## authenticated, regardless of count — previously hidden whenever the
-## confirmed streak count was 0.
-##
-## BUG FIX: "streak badge doesn't show up top-left at all" — since streak
-## count now only advances on an actual CLAIM (see backend/game/streak.go's
-## doc comment), a brand-new or never-yet-claimed player's confirmed count
-## is a genuine, permanent 0 until they claim once. But this badge is the
-## ONLY way to open the streak panel (_on_streak_badge_input is wired to
-## this exact Control — see _open_streak_panel), and a hidden Control never
-## receives input in Godot. So a player who'd never claimed had literally
-## no way to ever discover or open the panel to claim their first reward —
-## a dead end, not just a cosmetic miss. Now shown whenever authenticated;
-## at a genuine 0 it shows the day a claim right now would land on
-## (_streak_preview_day, from _fetch_streak_status's streak_day field, always
-## >= 1) so there's still a visible, tappable, honestly-labeled entry point.
 func _update_streak_badge() -> void:
 	if not is_instance_valid(_streak_badge) or not is_instance_valid(_streak_badge_lbl):
 		return
-	if not is_instance_valid(_nimiq_bridge):
-		return
-	if not bool(_nimiq_bridge.get("auth_verified")):
+	var bridge_ok : bool = is_instance_valid(_nimiq_bridge) and bool(_nimiq_bridge.get("auth_verified"))
+	if _auth_token == "" and not bridge_ok:
 		_streak_badge.visible = false
 		return
-	var days : int = int(_nimiq_bridge.get("streak"))
-	_streak_badge_lbl.text = "%d" % days if days >= 1 else "%d" % maxi(_streak_preview_day, 1)
+	_update_streak_claim_visual()
 	_streak_badge.visible = true
 
 
@@ -1728,7 +1827,7 @@ func _on_streak_badge_input(event: InputEvent) -> void:
 func _open_streak_panel() -> void:
 	if not is_instance_valid(_streak_panel):
 		return
-	for panel in [_quest_panel, _leaderboard_panel, _stats_panel, _vs_panel, _customize_panel]:
+	for panel in [_quest_panel, _leaderboard_panel, _stats_panel, _customize_panel]:
 		if is_instance_valid(panel) and panel.has_method("hide_panel"):
 			panel.call("hide_panel")
 	_streak_panel.call("show_panel")
@@ -1738,17 +1837,14 @@ func _open_streak_panel() -> void:
 ## server and updates the badge's visual hint. Call after auth success and
 ## after a claim attempt (to pick up the new "already claimed" state).
 func _fetch_streak_status() -> void:
-	if not OS.has_feature("web") or not is_instance_valid(_nimiq_bridge):
-		return
-	var token : String = str(_nimiq_bridge.get("auth_token"))
+	var token : String = _auth_token
+	if token == "" and is_instance_valid(_nimiq_bridge):
+		token = str(_nimiq_bridge.get("auth_token"))
 	if token == "":
 		return
 	var http := HTTPRequest.new()
 	http.timeout = 6.0
 	add_child(http)
-	# BUG FIX: "Lambda capture at index 0 was freed" — Main.gd (self) or this
-	# http node can be freed mid-flight (scene reload / panel rebuild on
-	# resize) before the response lands.
 	var _alive : WeakRef = weakref(self)
 	http.request_completed.connect(func(result, code, _h, body):
 		if not is_instance_valid(http): return
@@ -1758,36 +1854,55 @@ func _fetch_streak_status() -> void:
 			var j := JSON.new()
 			if j.parse(body.get_string_from_utf8()) == OK:
 				var d : Dictionary = j.get_data()
-				_streak_claimable_nim   = float(d.get("claimable_nim", 0.0))
-				_streak_already_claimed = bool(d.get("already_claimed", false))
-				_streak_preview_day     = int(d.get("streak_day", 1))
+				_streak_claimable_chests = int(d.get("claimable_chests", 0))
+				_streak_claimable_nim    = float(d.get("claimable_nim", 0.0))
+				_streak_already_claimed  = bool(d.get("already_claimed", false))
+				_streak_preview_day      = maxi(1, int(d.get("streak_day", 1)))
 				_update_streak_claim_visual()
-				_update_streak_badge()  # refresh the "Day N" fallback label now that the real preview has arrived
+				_update_streak_badge()
 	)
 	var headers : PackedStringArray = ["Authorization: Bearer " + token]
 	http.request(ApiConfig.sign_url(ApiConfig.base_url() + "/backend/streak/status"), headers)
 
 
-## Updates the badge's green "+N.NN" hint — visible only when something is
-## actually claimable right now. Safe to call even if the badge hasn't been
-## built/revealed yet (_update_streak_badge handles overall visibility).
 func _update_streak_claim_visual() -> void:
-	if not is_instance_valid(_streak_claim_hint_lbl):
+	if not is_instance_valid(_streak_badge) or not is_instance_valid(_streak_badge_lbl) or not is_instance_valid(_streak_claim_hint_lbl):
 		return
-	if _streak_claimable_nim > 0.0 and not _streak_already_claimed:
-		_streak_claim_hint_lbl.text = "+%.2f" % _streak_claimable_nim
+	var days : int = maxi(_streak_preview_day, 1)
+	if is_instance_valid(_nimiq_bridge):
+		days = maxi(days, int(_nimiq_bridge.get("streak")))
+	var ready := (_streak_claimable_chests > 0 or _streak_claimable_nim > 0.0) and not _streak_already_claimed
+	var st := _streak_badge.get_theme_stylebox("panel") as StyleBoxFlat
+	if ready:
+		_streak_badge_lbl.text = "DAILY GIFT"
+		_streak_badge_lbl.add_theme_color_override("font_color", Color(0.780, 0.340, 0.050))
+		_streak_claim_hint_lbl.text = "DAY %d · CLAIM!" % days
+		_streak_claim_hint_lbl.add_theme_color_override("font_color", Color(0.120, 0.560, 0.220))
 		_streak_claim_hint_lbl.visible = true
+		if st:
+			st.bg_color = Color(0.996, 0.955, 0.840, 0.98)
+			st.border_color = Color(0.860, 0.500, 0.080)
 	else:
-		_streak_claim_hint_lbl.visible = false
+		_streak_badge_lbl.text = "DAILY STREAK"
+		_streak_badge_lbl.add_theme_color_override("font_color", Color(0.460, 0.320, 0.180))
+		_streak_claim_hint_lbl.text = "DAY %d · DONE" % days
+		_streak_claim_hint_lbl.add_theme_color_override("font_color", Color(0.240, 0.160, 0.080))
+		_streak_claim_hint_lbl.visible = true
+		if st:
+			st.bg_color = Color(0.960, 0.915, 0.835, 0.94)
+			st.border_color = Color(0.620, 0.440, 0.260)
 
 
 func _on_auth_failed(reason: String) -> void:
 	print("[MAIN] Auth not completed: %s" % reason)
-	_auth_token = ""
+	if _is_nimiq_mode():
+		_auth_token = ""
 	if is_instance_valid(_nimiq_bridge):
 		_nimiq_bridge.auth_token     = ""
 		_nimiq_bridge.auth_verified  = false
 		_nimiq_bridge.auth_attempted = true
+	if _auth_token == "" and not _is_nimiq_mode():
+		_ensure_backend_session()
 	_sync_panels()
 	# Any auth failure — including offline/network errors (challenge_fetch_failed,
 	# verify_failed_*, challenge_parse_failed, etc.) — must still let the player
@@ -1977,57 +2092,6 @@ func _on_auth_expired() -> void:
 	_rebuild_settings_if_open()
 
 
-## Show/hide the red VS-tab badge. count<=0 hides it; 10+ shows "9+".
-func _set_vs_badge(count: int) -> void:
-	if not is_instance_valid(_vs_badge_lbl):
-		return
-	if count <= 0:
-		_vs_badge_lbl.visible = false
-		return
-	_vs_badge_lbl.text = str(count) if count < 10 else "9+"
-	_vs_badge_lbl.visible = true
-
-
-## Poll the backend for how many VS matches are waiting on the player (opponent
-## joined, not finished, they haven't played their round yet) and update the
-## VS-tab badge. Silent no-op when signed out. Kicked off once on load and then
-## on a light repeating timer (see _start_vs_badge_polling).
-func _fetch_vs_badge() -> void:
-	var token : String = _auth_token
-	if token == "":
-		_set_vs_badge(0)
-		return
-	var http := HTTPRequest.new()
-	http.timeout = 6.0
-	add_child(http)
-	var _alive : WeakRef = weakref(self)
-	http.request_completed.connect(func(result, code, _h, body):
-		if not is_instance_valid(http): return
-		http.queue_free()
-		if _alive.get_ref() == null: return
-		if result != HTTPRequest.RESULT_SUCCESS or code != 200: return
-		var j := JSON.new()
-		if j.parse(body.get_string_from_utf8()) != OK: return
-		var d : Dictionary = j.get_data()
-		_set_vs_badge(int(d.get("count", 0)))
-	)
-	http.request(ApiConfig.sign_url(BACKEND_URL + "/backend/vsroom/pending-count"), ["Authorization: Bearer " + token])
-
-
-## Sets up (once) a repeating timer that refreshes the VS badge, plus an
-## immediate first fetch. Safe to call multiple times — reuses the timer.
-func _start_vs_badge_polling() -> void:
-	_fetch_vs_badge()
-	if is_instance_valid(_vs_badge_timer):
-		return
-	_vs_badge_timer = Timer.new()
-	_vs_badge_timer.wait_time = 30.0
-	_vs_badge_timer.one_shot = false
-	_vs_badge_timer.autostart = true
-	add_child(_vs_badge_timer)
-	_vs_badge_timer.timeout.connect(_fetch_vs_badge)
-
-
 ## Fetch nickname from backend and cache locally
 func _fetch_nickname(player_id: String, token: String) -> void:
 	if player_id == "" or token == "": return
@@ -2169,14 +2233,16 @@ func _on_viewport_resized() -> void:
 	_reposition_onboarding()  # onboarding card lives outside _ui_layer/_started's reach — see its own doc comment
 	_reposition_space_update()  # update card lives in its own layer too — same reason
 	_reposition_shop_popup()    # ...and so does the NimShop card
+	if is_instance_valid(_gm) and _gm.get("_boss_manager") != null:
+		var bm = _gm.get("_boss_manager")
+		if is_instance_valid(bm) and bm.has_method("on_viewport_resized"):
+			bm.call("on_viewport_resized")
 
 	# Küçük boyut değişikliklerini yoksay (klavye, status bar vs.)
-	# Sadece gerçek yönelim değişikliği (genişlik/yükseklik yer değiştirdi) rebuild yap
-	var w_changed := absf(new_w - _last_vw_real) > 80.0
-	var h_changed := absf(new_h - _last_vh_real) > 80.0
-	# Sadece W değişti ama H değişmediyse (portrait→landscape veya tersi)
-	# İkisi de değiştiyse gerçek resize sayılır
-	var is_real_resize := (w_changed and h_changed) or (w_changed and not h_changed)
+	# Sadece gerçek yönelim/boyut değişikliği rebuild yapar
+	var w_changed := absf(new_w - _last_vw_real) > 60.0
+	var h_changed := absf(new_h - _last_vh_real) > 60.0
+	var is_real_resize := w_changed or h_changed
 
 	# Oyun aktifken (_started) menü/panel UI'ını burada rebuild ETMİYORUZ —
 	# oyun ortasında koca menüyü yeniden inşa etmek riskli/gereksiz. Bottom
@@ -2217,7 +2283,7 @@ func _on_viewport_resized() -> void:
 	var _open_panel_found := false
 	var _reopen_customize   := false
 	var _reopen_profile_id  := ""
-	for panel in [_vs_panel, _quest_panel, _stats_panel, _leaderboard_panel, _streak_panel]:
+	for panel in [_quest_panel, _stats_panel, _leaderboard_panel, _streak_panel]:
 		if is_instance_valid(panel) and panel.visible:
 			_open_panel_found = true
 			break
@@ -2332,35 +2398,13 @@ func _teardown_and_rebuild_menu_ui() -> void:
 	if is_instance_valid(_profile_card_panel): _profile_card_panel.free(); _profile_card_panel = null  # determinism-ok: viewport-resize rebuild, never fires headless
 	if is_instance_valid(_stats_panel):      _stats_panel.free();      _stats_panel = null  # determinism-ok: viewport-resize rebuild, never fires headless
 	if is_instance_valid(_streak_panel):     _streak_panel.free();     _streak_panel = null  # determinism-ok: viewport-resize rebuild, never fires headless
-	# BUG FIX: _vs_panel was missing from this list entirely. VSPanel is the
-	# ONLY one of the four panels with actual text-input fields (NIM amount,
-	# invite link) — so it's the only one that ever has a LineEdit focused
-	# when a keyboard-triggered resize slips past the shrink_ratio>0.25 guard
-	# above (e.g. a device where the virtual keyboard takes up less than 25%
-	# of the screen). When that happened, this block tore down and rebuilt
-	# the ENTIRE main menu underneath a VS panel that was left dangling —
-	# never freed, never nulled, still holding an active HTTPRequest/Timer
-	# from mid-typing — which is what was actually crashing the game.
-	if is_instance_valid(_vs_panel):         _vs_panel.free();         _vs_panel = null  # determinism-ok: viewport-resize rebuild, never fires headless
 	if is_instance_valid(_customize_panel):  _customize_panel.free();  _customize_panel = null  # determinism-ok: same viewport-resize rebuild as the other panels above
-	# BUG FIX ("Trying to assign invalid previously freed instance" on
-	# _set_tab_color when reopening the VS tab after a rebuild): _tab_btns
-	# is a Dictionary populated by _build_bottom_bar()/_make_tab_button(),
-	# but it was never cleared here — the freed buttons from the _ui_layer
-	# above stayed in it until _build_bottom_bar() got around to overwriting
-	# each key again, ~300ms later inside _build_start_ui(). Any
-	# _set_active_tab()/_set_tab_color() call in that window (e.g. the
-	# post-rebuild "reopen the tab that was open" logic below) read a freed
-	# Button straight out of the stale dict. Clear it here so there's never
-	# a stale entry to read.
 	_tab_btns.clear()
 	await _build_start_ui()  # BUG FIX: was fire-and-forget — see doc comment above
 
 	# Bring back the panel that was open before this rotation, now rebuilt at the
 	# new orientation's size — so turning the phone re-lays-out the panel in place
-	# instead of kicking the player back to the lobby. _build_start_ui() already
-	# rebuilt quests/leaderboard/stats/streak; VS is (re)built lazily by
-	# _open_vs_panel(). Guarded to the four bottom-bar tabs.
+	# instead of kicking the player back to the lobby.
 	if _reopen_tab_after_resize != "":
 		var _rt := _reopen_tab_after_resize
 		_reopen_tab_after_resize = ""
@@ -2369,7 +2413,6 @@ func _teardown_and_rebuild_menu_ui() -> void:
 			"quests":      if is_instance_valid(_quest_panel):       _quest_panel.call("show_panel")
 			"leaderboard": if is_instance_valid(_leaderboard_panel): _leaderboard_panel.call("show_panel")
 			"stats":       if is_instance_valid(_stats_panel):       _stats_panel.call("show_panel")
-			"vs":          _open_vs_panel()
 
 	# Same idea as the tab reopen above, for the two overlay panels that
 	# aren't bottom-bar tabs (_active_tab doesn't cover them). Both are
@@ -2433,10 +2476,20 @@ func _notification(what: int) -> void:
 			for t in [_title_tw, _play_tw, _sel_tw, _torch_tween]:
 				if t is Tween and is_instance_valid(t):
 					t.pause()
+			if _started and not _return_countdown_active and is_instance_valid(_gm):
+				var is_go := bool(_gm.get("_game_over"))
+				var is_rep := int(_gm.get("_replay_mode")) == 2
+				var go_vis := is_instance_valid(_go_panel) and _go_panel.visible
+				if not is_go and not is_rep and not go_vis and _gm.has_method("set_gameplay_paused"):
+					_gm.call("set_gameplay_paused", true)
+					_focus_paused_run = true
 		NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_APPLICATION_RESUMED:
 			for t in [_title_tw, _play_tw, _sel_tw, _torch_tween]:
 				if t is Tween and is_instance_valid(t):
 					t.play()
+			if _focus_paused_run:
+				_focus_paused_run = false
+				_resume_after_focus_return()
 
 
 func _process(_delta: float) -> void:
@@ -2466,14 +2519,21 @@ func _input(event: InputEvent) -> void:
 		if event.pressed:
 			_native_touch_x    = event.position.x
 			_touch_pending_dir = 1 if event.position.x > _vw * 0.5 else -1
+			_boss_fire_pending = true
 		else:
 			_native_touch_x = -1.0
+	elif event is InputEventMouseButton:
+		if event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			_boss_fire_pending = true
 	elif event is InputEventScreenDrag:
 		_native_touch_x = event.position.x
 	if event.is_action_pressed("ui_left") or event.is_action_pressed("move_left"):
 		_kb_left_pending = true
 	if event.is_action_pressed("ui_right") or event.is_action_pressed("move_right"):
 		_kb_right_pending = true
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_SPACE or event.keycode == KEY_UP or event.keycode == KEY_W:
+			_boss_fire_pending = true
 
 
 # ─────────────────────────────────────────────────────
@@ -2489,7 +2549,7 @@ var _calib_saved_gm      : Node         = null
 var _calib_saved_player  : Node         = null
 var _calib_saved_started : bool         = false
 var _calib_saved_hud_vis : bool         = false
-var _replay_source       : String       = ""  # "game_over" | "leaderboard" | "stats" | "web" | "vs"
+var _replay_source       : String       = ""  # "game_over" | "leaderboard" | "stats" | "web"
 var _block_lb_replay     : bool         = false  # block late LB HTTP responses when play is pressed
 var _calib_gm            : Node2D       = null
 var _calib_real_player   : CharacterBody2D = null
@@ -2873,13 +2933,34 @@ func _get_tap_dir() -> int:
 	# no instant query available; fall through to keyboard)
 	return 0
 
+## Consume one-shot tap / click / Space upward shot during Boss Combat
+func consume_boss_fire() -> bool:
+	var fired := _boss_fire_pending or Input.is_action_pressed("ui_accept") or Input.is_action_pressed("ui_up")
+	_boss_fire_pending = false
+	if OS.has_feature("web") and _js_window != null:
+		var js_f = _js_window._consumeBossFire()
+		if js_f != null and int(js_f) != 0:
+			fired = true
+	return fired
+
 ## Gyro (device tilt) — web: pre-compiled JS getter, no per-frame string parsing
 var _gyro_calib_frames := 0  # used for native fallback only
 var _gyro_calib_start_ms : int = -1  # native fallback only — see the grace-window comment below
 var _native_gyro_dir   := 0  # native fallback only — mirrors window._gyroDir's hysteresis state (see below)
 func _get_gyro_dir() -> int:
+	# Allow desktop keyboard testing cleanly alongside gyro
+	var l_key := Input.is_action_pressed("ui_left")  or Input.is_action_pressed("move_left") or _kb_left_pending
+	var r_key := Input.is_action_pressed("ui_right") or Input.is_action_pressed("move_right") or _kb_right_pending
+	_kb_left_pending  = false
+	_kb_right_pending = false
+	if r_key and not l_key: return 1
+	if l_key and not r_key: return -1
 	if OS.has_feature("web"):
 		if _js_window == null:
+			return 0
+		if _has_touch_device == -1:
+			_has_touch_device = 1 if bool(JavaScriptBridge.eval("('ontouchstart' in window) || ((navigator.maxTouchPoints || 0) > 0)", true)) else 0
+		if _has_touch_device == 0:
 			return 0
 		var d = _js_window._getGyroDir()
 		return int(d) if d != null else 0
@@ -2964,6 +3045,7 @@ func _save_settings_flush() -> void:
 		"char_index":      _char_index,
 		"bg_selected":     _bg_selected,
 		"bg_auto":         _bg_auto,
+		"ny_theme":        _ny_theme_enabled,
 		"guest_warn_suppressed": _guest_warn_suppressed,
 	}
 	# BUG FIX: same class of bug as GameManager.gd's _ls_set() — see that
@@ -3004,6 +3086,8 @@ func _load_settings() -> void:
 	if d.has("char_index"):       _char_index       = int(d["char_index"])
 	if d.has("bg_selected"):      _bg_selected      = int(d["bg_selected"])
 	if d.has("bg_auto"):          _bg_auto          = bool(d["bg_auto"])
+	if d.has("ny_theme"):         _ny_theme_enabled = bool(d["ny_theme"])
+	NewYearTheme.enabled = _ny_theme_enabled
 	if d.has("guest_warn_suppressed"): _guest_warn_suppressed = bool(d["guest_warn_suppressed"])
 
 
@@ -3040,13 +3124,18 @@ func _build_game() -> void:
 	print("[Main] _build_game() called — setting up background")
 	# ── Teardown previous build — free all game nodes before rebuilding ──────
 	# Use free() not queue_free() — new nodes are added in the same frame
-	var _nodes_to_free := [_hud, _ui_layer, _gm, _player, _replay_bar,
+	var _nodes_to_free := [_hud, _ui_layer, _gm, _player, _replay_bar, _ny_snow_layer,
 		_quest_panel, _leaderboard_panel, _stats_panel, _streak_panel, _profile_card_panel]
 	for node in _nodes_to_free:
 		if is_instance_valid(node): node.free()  # determinism-ok: client-only UI teardown, never runs in --server-replay/--server-worker (those return before _build_game() is ever called)
-	_hud = null; _ui_layer = null; _gm = null; _player = null
+	_hud = null; _ui_layer = null; _gm = null; _player = null; _ny_snow_layer = null; _ny_snow = null; _ny_backdrop = null; _ny_garland = null
 	_replay_bar = null; _quest_panel = null; _leaderboard_panel = null; _stats_panel = null; _streak_panel = null; _profile_card_panel = null
 	_powerup_row = null
+	_powerup_slots.clear()
+	_last_hud_main_active = false; _last_hud_main_type = ""; _last_hud_main_tmax = 0
+	_last_hud_shield_on = false; _last_hud_magnet_on = false; _last_hud_boots_on = false
+	_last_hud_star_on = false; _last_hud_speed_on = false
+	_last_hud_mirror_on = false; _last_hud_eq_on = false; _last_hud_drunk_on = false
 	# Free all CanvasLayers except landscape/calib overlays
 	for child in get_children().duplicate():
 		if child is CanvasLayer:
@@ -3083,6 +3172,20 @@ func _build_game() -> void:
 	_bg_rect2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_bg_rect2.modulate.a   = 0.0
 	bg_root.add_child(_bg_rect2)
+
+	# Cohesive Nordic Winter Eve New Year Backdrop (toggles cleanly via Settings)
+	NewYearTheme.enabled = _ny_theme_enabled
+	_ny_backdrop = NewYearTheme.Backdrop.new()
+	_ny_backdrop.visible = _ny_theme_enabled
+	bg_root.add_child(_ny_backdrop)
+
+	# Dedicated parallax snowfall & celebration sparks layer (non-blocking)
+	_ny_snow_layer = CanvasLayer.new()
+	_ny_snow_layer.layer = 6
+	add_child(_ny_snow_layer)
+	_ny_snow = NewYearTheme.SnowOverlay.new()
+	_ny_snow.visible = _ny_theme_enabled
+	_ny_snow_layer.add_child(_ny_snow)
 
 	apply_selected_background()
 
@@ -3153,7 +3256,7 @@ func _build_game() -> void:
 	# _powerup_row used to reserve space to the LEFT of it (offset_right
 	# stopped short by btn_sz+margin); now it can use the full row width.
 	_powerup_row = HBoxContainer.new()
-	_powerup_row.add_theme_constant_override("separation", int(_p(0.026)))
+	_powerup_row.add_theme_constant_override("separation", int(_p(0.018)))
 	_powerup_row.anchor_left   = 0.0; _powerup_row.anchor_right  = 1.0
 	_powerup_row.anchor_top    = 0.0; _powerup_row.anchor_bottom = 0.0
 	_powerup_row.offset_left   = M
@@ -3352,7 +3455,7 @@ func _build_game() -> void:
 			tr.stretch_mode       = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 			tr.expand_mode        = TextureRect.EXPAND_IGNORE_SIZE
 			tr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-			tr.texture_filter     = Control.TEXTURE_FILTER_LINEAR
+			tr.texture_filter     = Control.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 			icon_row.add_child(tr)
 		else:
 			var el := Label.new()
@@ -3392,6 +3495,8 @@ func _build_game() -> void:
 		cl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		cl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		item.add_child(cl)
+		if i == 2:
+			_go_coins_cap_lbl = cl
 
 		stats_grid.add_child(item)
 		# Vertical separator (except after last)
@@ -3402,38 +3507,48 @@ func _build_game() -> void:
 			vsep.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			stats_grid.add_child(vsep)
 
-	# _go_stats_lbl kept as dummy so existing show_game_over code doesn't crash
+	# _go_stats_lbl kept as dummy
 	_go_stats_lbl = Label.new()
 	_go_stats_lbl.visible = false
 	stats_box.add_child(_go_stats_lbl)
 	_go_panel.set_meta("stat_vals", _stat_val_nodes)
 
-	# Server score box — gizli, claim logic için tutuldu
-	var srv_box := PanelContainer.new()
-	srv_box.visible = false
-	go_vbox.add_child(srv_box)
-	var srv_mc := _make_margin_container(0)
-	srv_box.add_child(srv_mc)
-	var srv_vbox := VBoxContainer.new()
-	srv_mc.add_child(srv_vbox)
-	_claim_lbl = Label.new()
-	srv_vbox.add_child(_claim_lbl)
-	_srv_score_display = _DigitDisplay.new(int(_p(0.065)))
-	_srv_score_display.visible = false
-	srv_vbox.add_child(_srv_score_display)
-	_claim_status = Label.new()
-	srv_vbox.add_child(_claim_status)
+	# Clean immediate Game Over flow (no post-death Revive or 2x Ad cards).
 
-	# CLAIM butonu — gizli kalır, arka planda çalışır
-	_claim_btn = Button.new()
-	_claim_btn.visible = false
-	_claim_btn.pressed.connect(_do_claim)
-	go_vbox.add_child(_claim_btn)
+	# Server chest reward notification & direct OPEN CHEST CTA on Game Over
+	_go_reward_lbl = Label.new()
+	_go_reward_lbl.text = ""
+	_go_reward_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_go_reward_lbl.visible = false
+	UITheme.apply_label(_go_reward_lbl, Color(0.840, 0.520, 0.040), int(_p(0.032)))
+	go_vbox.add_child(_go_reward_lbl)
 
-	# UX FIX round 2: PLAY AGAIN now gets its own full-width row up top (one
-	# clear primary action, nothing beside it competing for the eye), and
-	# WATCH REPLAY + Share Score share a second row below as equal, clearly
-	# secondary options. An icon on PLAY AGAIN reinforces it further.
+	_go_chest_btn = Button.new()
+	_go_chest_btn.text = "OPEN CHEST"
+	_go_chest_btn.custom_minimum_size = Vector2(0, int(_p(0.084)))
+	_go_chest_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_go_chest_btn.visible = false
+	UITheme._apply_pixel_font(_go_chest_btn)
+	_go_chest_btn.add_theme_font_size_override("font_size", int(_p(0.034)))
+	var _gc_n := StyleBoxFlat.new(); var _gc_h := StyleBoxFlat.new(); var _gc_p := StyleBoxFlat.new()
+	_gc_n.bg_color = Color(0.860, 0.580, 0.060); _gc_n.set_corner_radius_all(10)
+	_gc_h.bg_color = Color(0.940, 0.660, 0.120); _gc_h.set_corner_radius_all(10)
+	_gc_p.bg_color = Color(0.720, 0.460, 0.040); _gc_p.set_corner_radius_all(10)
+	_go_chest_btn.add_theme_stylebox_override("normal",  _gc_n)
+	_go_chest_btn.add_theme_stylebox_override("hover",   _gc_h)
+	_go_chest_btn.add_theme_stylebox_override("pressed", _gc_p)
+	_go_chest_btn.add_theme_color_override("font_color", Color(1.0, 0.99, 0.94))
+	_go_chest_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	_go_chest_btn.add_theme_color_override("font_pressed_color", Color(1.0, 0.99, 0.94))
+	_go_chest_btn.pressed.connect(func():
+		play_sfx("ui_click")
+		if _gm and _gm.has_method("finalize_deferred_submit"):
+			_gm.call("finalize_deferred_submit")
+		_open_customize_panel("chests")
+	)
+	go_vbox.add_child(_go_chest_btn)
+
+	# UX FIX round 2: PLAY AGAIN now gets its own full-width row up top
 	var go_btn_row := HBoxContainer.new()
 	go_btn_row.add_theme_constant_override("separation", int(_p(0.012)))
 	go_btn_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3495,44 +3610,11 @@ func _build_game() -> void:
 	restart_btn.set_meta("label_node", _pa_label)
 	restart_btn.set_meta("icon_node", _pa_icon_tr)
 	restart_btn.pressed.connect(func():
-		# If the run that just ended was a VS match, don't drop the player back on
-		# the home menu — take them straight to that challenge's result screen in
-		# the VS tab. We do it by writing "?vs=<room_id>" into the URL before the
-		# reload so the existing deeplink handler (_check_vsroom_deeplink) opens the
-		# room detail on the fresh boot. Normal (non-VS) runs clear the query and
-		# land on home exactly as before.
-		# Use the id captured at show_game_over() time — _gm.vs_room_id is already
-		# cleared by the background LOCAL session by the time this is pressed.
-		# We DON'T navigate to a "?vs=" URL (the player asked to just return to the
-		# lobby and have it reopen the VS room in-app). Instead: stash the room on a
-		# process-lived static, do an in-scene reload_current_scene() (NOT a full
-		# page reload — the URL/page stays put), and _build_start_ui() consumes the
-		# static on the fresh boot to open that room's result screen. Empty for a
-		# non-VS run, so a normal "Play Again" just returns to the lobby as before.
-		_pending_vs_result_room = _last_go_vs_room_id
-		# BUG FIX ("PLAY AGAIN basınca arka planda seed değişiyor, hala"):
-		# reload_current_scene() throws away this whole scene and rebuilds
-		# Main.gd from scratch — including _auth_token, which starts back
-		# at "" every time. The fresh boot then builds its very first lobby
-		# session as GUEST (real auth hasn't had time to resolve yet), and
-		# _maybe_refresh_lobby_seed() only gets a chance to swap it to the
-		# real seed AFTER auth actually reconnects — which is a real network
-		# round trip, so the guest→real swap is still visibly happening
-		# every single "Play Again", just delayed a beat instead of
-		# instant. The actual fix is to not build a guest session on this
-		# path AT ALL: stash the already-known-good token on a static (same
-		# trick _pending_vs_result_room above already uses to survive this
-		# exact reload), so _ready() can restore it BEFORE the first
-		# session ever gets built — the fresh boot starts authed from frame
-		# one, nothing to swap.
+		restart_btn.disabled = true
 		if _auth_token != "":
 			_cached_auth_token_for_reload = _auth_token
 		if nimiq_address != "":
 			_cached_nimiq_address_for_reload = nimiq_address
-		if OS.has_feature("web"):
-			# Clear any lingering "?vs=" from the URL so the deeplink handler doesn't
-			# also fire — the static var is the single source of truth here.
-			JavaScriptBridge.eval("history.replaceState(null,'',location.pathname)", true)
 		get_tree().reload_current_scene()
 	)
 	# UX FIX: apply_play_button() uses the same cream/tan nine-patch texture
@@ -3651,10 +3733,6 @@ func _on_gm_ready() -> void:
 	if is_instance_valid(_play_btn):
 		_play_btn.disabled = false
 		_play_btn.text = "PLAY"
-	# During a VS round's 3-2-1 the level is already built but the player must
-	# stay frozen at the start — _start_vs_round activates them itself on "GO".
-	if _vs_countdown_pending:
-		return
 	if _started and _player and _player.has_method("activate"):
 		if not _player.get("_initialized"):
 			print("[MAIN] calling activate()")
@@ -3688,7 +3766,7 @@ func _make_icon_row(parent: VBoxContainer, icon_path: String, icon_sz: int, digi
 		ico.expand_mode         = TextureRect.EXPAND_IGNORE_SIZE
 		ico.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		ico.size_flags_vertical   = Control.SIZE_SHRINK_CENTER
-		ico.texture_filter      = Control.TEXTURE_FILTER_LINEAR
+		ico.texture_filter      = Control.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		row.add_child(ico)
 	var disp := _DigitDisplay.new(digit_h)
 	row.add_child(disp)
@@ -3699,7 +3777,7 @@ func _make_icon_row(parent: VBoxContainer, icon_path: String, icon_sz: int, digi
 #  POWERUP HUD
 # ─────────────────────────────────────────────────────
 func _make_powerup_slot(tex: Texture2D, t_max: float, t_cur: float, is_debuff: bool = false) -> Dictionary:
-	var slot_size := _p(0.090)
+	var slot_size := _p(0.082)
 
 	var slot_ctrl := Control.new()
 	slot_ctrl.custom_minimum_size = Vector2(slot_size, slot_size)
@@ -3708,17 +3786,18 @@ func _make_powerup_slot(tex: Texture2D, t_max: float, t_cur: float, is_debuff: b
 	icon.texture = tex
 	icon.anchor_left   = 0.0; icon.anchor_top    = 0.0
 	icon.anchor_right  = 1.0; icon.anchor_bottom = 1.0
-	icon.offset_left   = 0.0; icon.offset_top    = 0.0
-	icon.offset_right  = 0.0; icon.offset_bottom = 0.0
+	icon.offset_left   = 1.5; icon.offset_top    = 1.5
+	icon.offset_right  = -1.5; icon.offset_bottom = -1.5
 	icon.stretch_mode  = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	icon.expand_mode   = TextureRect.EXPAND_FIT_WIDTH_PROPORTIONAL
+	icon.expand_mode   = TextureRect.EXPAND_IGNORE_SIZE
+	icon.texture_filter = Control.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	slot_ctrl.add_child(icon)
 
 	var arc := _ArcBar.new()
 	arc.anchor_left   = 0.0; arc.anchor_top    = 0.0
 	arc.anchor_right  = 1.0; arc.anchor_bottom = 1.0
-	arc.offset_left  = -_p(0.010); arc.offset_top    = -_p(0.010)
-	arc.offset_right  = _p(0.010); arc.offset_bottom =  _p(0.010)
+	arc.offset_left   = 0.0; arc.offset_top    = 0.0
+	arc.offset_right  = 0.0; arc.offset_bottom = 0.0
 	arc.radius = slot_size * 0.5 - 2.0
 	arc.t_max     = t_max
 	arc.t_cur     = t_cur
@@ -3734,20 +3813,44 @@ func update_powerup_hud(
 		shield_active: bool, shield_timer: float, shield_tmax: float,
 		mirror_on: bool = false, mirror_t: float = 0.0,
 		eq_on: bool = false, eq_t: float = 0.0,
-		drunk_on: bool = false, drunk_t: float = 0.0) -> void:
+		drunk_on: bool = false, drunk_t: float = 0.0,
+		magnet_on: bool = false, magnet_t: float = 0.0, magnet_tmax: float = 8.0,
+		boots_on: bool = false, boots_t: float = 0.0, boots_tmax: float = 8.0,
+		star_on: bool = false, star_t: float = 0.0, star_tmax: float = 7.0,
+		speed_on: bool = false, speed_t: float = 0.0, speed_tmax: float = 6.0) -> void:
 	if DisplayServer.get_name() == "headless": return
 
+	var _magnet_eff := magnet_on and magnet_t > 0.0
+	var _boots_eff  := boots_on  and boots_t > 0.0
+	var _star_eff   := star_on   and star_t > 0.0
+	var _speed_eff  := speed_on  and speed_t > 0.0
+	var _mirror_eff := mirror_on and mirror_t > 0.0
+	var _eq_eff     := eq_on     and eq_t > 0.0
+	var _drunk_eff  := drunk_on  and drunk_t > 0.0
+
 	# MN-04: compare each field directly — zero String/Array allocations per tick
-	var _new_tmax_int := int(main_tmax * 10)
-	var _eff_type     := main_type if main_active else ""
+	var _new_tmax_int   := int(main_tmax * 10)
+	var _new_mag_tmax   := int(magnet_tmax * 10)
+	var _new_boots_tmax := int(boots_tmax * 10)
+	var _new_star_tmax  := int(star_tmax * 10)
+	var _new_spd_tmax   := int(speed_tmax * 10)
+	var _eff_type       := main_type if main_active else ""
 	var _structure_same := (
 		_last_hud_main_active == main_active and
 		_last_hud_main_type   == _eff_type   and
 		_last_hud_main_tmax   == _new_tmax_int and
 		_last_hud_shield_on   == shield_active and
-		_last_hud_mirror_on   == mirror_on     and
-		_last_hud_eq_on       == eq_on         and
-		_last_hud_drunk_on    == drunk_on
+		_last_hud_magnet_on   == _magnet_eff   and
+		_last_hud_magnet_tmax == _new_mag_tmax and
+		_last_hud_boots_on    == _boots_eff    and
+		_last_hud_boots_tmax  == _new_boots_tmax and
+		_last_hud_star_on     == _star_eff     and
+		_last_hud_star_tmax   == _new_star_tmax and
+		_last_hud_speed_on    == _speed_eff    and
+		_last_hud_speed_tmax  == _new_spd_tmax and
+		_last_hud_mirror_on   == _mirror_eff   and
+		_last_hud_eq_on       == _eq_eff       and
+		_last_hud_drunk_on    == _drunk_eff
 	)
 
 	if _structure_same:
@@ -3758,11 +3861,19 @@ func update_powerup_hud(
 			_powerup_slots[idx]["arc"].t_cur = main_timer; idx += 1
 		if shield_active and idx < _powerup_slots.size():
 			_powerup_slots[idx]["arc"].t_cur = shield_timer; idx += 1
-		if mirror_on and idx < _powerup_slots.size():
+		if _magnet_eff and idx < _powerup_slots.size():
+			_powerup_slots[idx]["arc"].t_cur = magnet_t; idx += 1
+		if _boots_eff and idx < _powerup_slots.size():
+			_powerup_slots[idx]["arc"].t_cur = boots_t; idx += 1
+		if _star_eff and idx < _powerup_slots.size():
+			_powerup_slots[idx]["arc"].t_cur = star_t; idx += 1
+		if _speed_eff and idx < _powerup_slots.size():
+			_powerup_slots[idx]["arc"].t_cur = speed_t; idx += 1
+		if _mirror_eff and idx < _powerup_slots.size():
 			_powerup_slots[idx]["arc"].t_cur = mirror_t; idx += 1
-		if eq_on and idx < _powerup_slots.size():
+		if _eq_eff and idx < _powerup_slots.size():
 			_powerup_slots[idx]["arc"].t_cur = eq_t; idx += 1
-		if drunk_on and idx < _powerup_slots.size():
+		if _drunk_eff and idx < _powerup_slots.size():
 			_powerup_slots[idx]["arc"].t_cur = drunk_t; idx += 1
 		return
 
@@ -3771,9 +3882,17 @@ func update_powerup_hud(
 	_last_hud_main_type   = _eff_type
 	_last_hud_main_tmax   = _new_tmax_int
 	_last_hud_shield_on   = shield_active
-	_last_hud_mirror_on   = mirror_on
-	_last_hud_eq_on       = eq_on
-	_last_hud_drunk_on    = drunk_on
+	_last_hud_magnet_on   = _magnet_eff
+	_last_hud_magnet_tmax = _new_mag_tmax
+	_last_hud_boots_on    = _boots_eff
+	_last_hud_boots_tmax  = _new_boots_tmax
+	_last_hud_star_on     = _star_eff
+	_last_hud_star_tmax   = _new_star_tmax
+	_last_hud_speed_on    = _speed_eff
+	_last_hud_speed_tmax  = _new_spd_tmax
+	_last_hud_mirror_on   = _mirror_eff
+	_last_hud_eq_on       = _eq_eff
+	_last_hud_drunk_on    = _drunk_eff
 
 	# Structure changed — rebuild
 	for slot in _powerup_slots:
@@ -3792,12 +3911,21 @@ func update_powerup_hud(
 	if shield_active:
 		_powerup_slots.append(_make_powerup_slot(_TEX_POWERUP_BUBBLE, shield_tmax, shield_timer))
 
+	if _magnet_eff:
+		_powerup_slots.append(_make_powerup_slot(_TEX_POWERUP_MAGNET, maxf(magnet_tmax, magnet_t), magnet_t))
+	if _boots_eff:
+		_powerup_slots.append(_make_powerup_slot(_TEX_POWERUP_BOOTS, maxf(boots_tmax, boots_t), boots_t))
+	if _star_eff:
+		_powerup_slots.append(_make_powerup_slot(_TEX_POWERUP_STAR, maxf(star_tmax, star_t), star_t))
+	if _speed_eff:
+		_powerup_slots.append(_make_powerup_slot(_TEX_POWERUP_SPEED, maxf(speed_tmax, speed_t), speed_t))
+
 	# MN-01: unrolled debuff loop — no Array literal allocation
-	if mirror_on and mirror_t > 0.0:
+	if _mirror_eff:
 		_powerup_slots.append(_make_powerup_slot(_TEX_DEBUFF_MIRROR, 5.0, mirror_t, true))
-	if eq_on and eq_t > 0.0:
+	if _eq_eff:
 		_powerup_slots.append(_make_powerup_slot(_TEX_DEBUFF_EARTHQUAKE, 5.0, eq_t, true))
-	if drunk_on and drunk_t > 0.0:
+	if _drunk_eff:
 		_powerup_slots.append(_make_powerup_slot(_TEX_DEBUFF_DRUNK, 5.0, drunk_t, true))
 
 
@@ -3829,15 +3957,17 @@ func _build_start_ui() -> void:
 	# All elements invisible initially — will enter with fade+slide
 	_ui_root.modulate.a = 0.0
 
-	# ── Title ────────────────────────────────────────
-	# Wrap in a CenterContainer anchored to the top strip so the label
-	# is always horizontally centred regardless of viewport width.
-	# The CenterContainer also ensures pivot_offset is the visual centre
-	# of the label, making the idle scale-breathe animate from the middle.
+	# Festive evergreen pine garland & fairy lights framing the top edge above the logo
+	_ny_garland = NewYearTheme.Garland.new()
+	_ny_garland.visible = _ny_theme_enabled
+	_ny_garland.z_index = 4
+	_ui_root.add_child(_ny_garland)
+
+	# ── Title (kept clean & faithful to the original NimJump logo) ────────
 	var title_anchor := Control.new()
 	title_anchor.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	title_anchor.offset_top    = 0
-	title_anchor.offset_bottom = int(_ph(0.18))
+	title_anchor.offset_top    = int(_ph(0.068))
+	title_anchor.offset_bottom = int(_ph(0.188))
 	title_anchor.mouse_filter  = Control.MOUSE_FILTER_IGNORE
 	_ui_root.add_child(title_anchor)
 
@@ -3848,7 +3978,9 @@ func _build_start_ui() -> void:
 
 	var title_lbl := Label.new()
 	title_lbl.text = "NimJump"
-	UITheme.apply_label(title_lbl, Color.WHITE, int(_p(0.108)))
+	UITheme.apply_label(title_lbl, Color.WHITE, int(_p(0.112)))
+	title_lbl.add_theme_color_override("font_outline_color", Color(0.12, 0.22, 0.38, 0.55))
+	title_lbl.add_theme_constant_override("outline_size", 4)
 	title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_lbl.vertical_alignment   = VERTICAL_ALIGNMENT_CENTER
 	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -3861,111 +3993,34 @@ func _build_start_ui() -> void:
 
 	# Avatar card removed from main menu — shown only in Settings
 
-	# ── Character selector — screen center (no panel) ────
-	var nav_sz := int(_p(0.060))
-	var sel_pc := HBoxContainer.new()
-	sel_pc.alignment = BoxContainer.ALIGNMENT_CENTER
-	sel_pc.add_theme_constant_override("separation", int(_p(0.018)))
-	sel_pc.anchor_left   = 0.5; sel_pc.anchor_right  = 0.5
-	sel_pc.anchor_top    = 0.5; sel_pc.anchor_bottom = 0.5
-	sel_pc.offset_left   = -int(_p(0.40))
-	sel_pc.offset_right  =  int(_p(0.40))
-	sel_pc.offset_top    =  int(_p(0.06))
-	sel_pc.offset_bottom =  int(_p(0.06)) + nav_sz
-	sel_pc.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	sel_pc.grow_vertical   = Control.GROW_DIRECTION_BOTH
-	_ui_root.add_child(sel_pc)
+	# Separate "Cocoa • Wardrobe" pill removed — Inventory opens Wardrobe/Heroes/Chests cleanly.
+	_char_lbl = null
 
-	var left_btn := UITheme.make_selector_button(true, nav_sz)
-	left_btn.pressed.connect(func(): _change_char(-1))
-	sel_pc.add_child(left_btn)
-
-	_char_lbl = Label.new()
-	_char_lbl.text = CHAR_NAMES[_char_index]
-	UITheme.apply_label(_char_lbl, Color.WHITE, int(_p(0.047)))
-	_char_lbl.horizontal_alignment  = HORIZONTAL_ALIGNMENT_CENTER
-	_char_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sel_pc.add_child(_char_lbl)
-
-	var right_btn := UITheme.make_selector_button(false, nav_sz)
-	right_btn.pressed.connect(func(): _change_char(1))
-	sel_pc.add_child(right_btn)
-
-	# ── Customize button — hats/glasses/outfits/shoes shop, right next to
-	# the character selector since it's the same "who am I playing as" area.
-	# TEMPORARILY DISABLED (see _COSMETICS_ENABLED below): the placeholder
-	# cosmetic art didn't work out, so the whole entry point is hidden from
-	# the menu for now — backend, CustomizePanel.gd, and the Player.gd
-	# overlay-rendering code are all left intact so this is just a single
-	# flag flip to bring back once real art exists.
-	if _COSMETICS_ENABLED:
-		var customize_btn := Button.new()
-		customize_btn.custom_minimum_size = Vector2(nav_sz, nav_sz)
-		customize_btn.tooltip_text = "Customize"
-		var cst := StyleBoxFlat.new()
-		cst.bg_color = Color(0.700, 0.520, 0.340, 0.30)
-		cst.set_corner_radius_all(int(nav_sz * 0.5))
-		var cst_h := StyleBoxFlat.new()
-		cst_h.bg_color = Color(0.700, 0.520, 0.340, 0.45)
-		cst_h.set_corner_radius_all(int(nav_sz * 0.5))
-		customize_btn.add_theme_stylebox_override("normal", cst)
-		customize_btn.add_theme_stylebox_override("hover",  cst_h)
-		customize_btn.add_theme_stylebox_override("pressed", cst_h)
-		customize_btn.flat = false
-		var customize_center := CenterContainer.new()
-		customize_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		customize_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		customize_btn.add_child(customize_center)
-		customize_center.add_child(UITheme.lucide_icon("sparkles", int(nav_sz * 0.55), Color(0.780, 0.380, 0.120)))
-		customize_btn.pressed.connect(_open_customize_panel)
-		sel_pc.add_child(customize_btn)
-
-	# ── PLAY and Settings buttons ────────────────────
-	# VS is reachable via the bottom nav bar's "VS" tab (see _build_bottom_bar
-	# / _on_tab_pressed's "vs" case, and _open_vs_panel/_build_vs_panel for the
-	# panel itself) — no separate button needed here.
+	# ── PLAY, INVENTORY, and Settings buttons ────────
 	var btn_w       := _p(0.72)
-	var play_h      := int(_p(0.105))
-	var set_h       := int(_p(0.080))
-	var shop_h      := set_h            # NimShop bar = same height as Settings
-	var gap         := int(_p(0.034))
+	var play_h      := int(_p(0.122))
+	var set_h       := int(_p(0.076))
+	var inv_h       := set_h
+	var gap         := int(_p(0.022))
 
-	# Centre the PLAY/Settings block in the space between the character
-	# selector's bottom edge (the arrow row above) and the bottom nav bar's
-	# top edge, so the gap above the block equals the gap below it —
-	# instead of a fixed offset from the screen edge that left them uneven.
-	var sel_bottom_abs     : float = _vh * 0.5 + sel_pc.offset_bottom
-	var bottom_bar_h       : float = _vh * 0.09  # must match _build_bottom_bar()'s bar_h formula
-	# BUG FIX: bottom_bar_top_abs didn't account for _safe_area_bottom —
-	# the bottom bar itself shifts up by that amount on devices with an
-	# Android on-screen nav bar (see _build_bottom_bar/_reposition_bottom_bar),
-	# so its actual top edge is higher than this formula assumed. Without
-	# this, PLAY/Settings could end up spaced against the bar's OLD
-	# (un-shifted) position — inconsistent gap, or worse, closer to the bar
-	# than intended on nav-bar devices.
+	# Clean lower-half layout with unobstructed sky for the jumping hero above
+	var sel_bottom_abs     : float = _vh * 0.54
+	var bottom_bar_h       : float = _vh * 0.09
 	var bottom_bar_top_abs : float = _vh - bottom_bar_h - _safe_area_bottom
 	_start_btns_sab_at_build = _safe_area_bottom
-	var block_h            : float = play_h + gap + shop_h + gap + set_h
-	# BUG FIX: on an extreme resize (very short window — someone dragging a
-	# desktop window's corner into a tall/thin or short/wide shape) this
-	# could go small or even negative, since it's the raw gap between the
-	# selector's bottom and the bottom bar's top. A negative avail_h still
-	# clamped equal_margin to 0 below, but block_top_abs = sel_bottom_abs
-	# in that case — fine on its own — the real problem was the SEPARATE
-	# resize-debounce bug (see _on_viewport_resized) that could rebuild this
-	# whole block against a stale in-between size mid-drag and then never
-	# rebuild again with the final settled size. Clamping avail_h to never
-	# go below block_h is just an extra safety net so this math can never
-	# push the block somewhere nonsensical even if called with a weird size.
-	var avail_h             : float = maxf(bottom_bar_top_abs - sel_bottom_abs, block_h)
-	var equal_margin        : float = maxf((avail_h - block_h) * 0.5, 0.0)
-	var block_top_abs       : float = sel_bottom_abs + equal_margin
-	var base_bottom := int(block_top_abs + block_h - _vh)
+	var min_bar_pad        : float = maxf(_p(0.050), _vh * 0.038)
+	var usable_bottom_abs  : float = bottom_bar_top_abs - min_bar_pad
+	var block_h            : float = play_h + gap + inv_h + gap + set_h
+	var avail_h            : float = maxf(usable_bottom_abs - sel_bottom_abs, block_h)
+	var equal_margin       : float = maxf((avail_h - block_h) * 0.5, 0.0)
+	var block_top_abs      : float = sel_bottom_abs + equal_margin
+	var block_bottom_abs   : float = minf(block_top_abs + block_h, usable_bottom_abs)
+	var base_bottom        := int(block_bottom_abs - _vh)
 
 	# Settings — bottom
 	_settings_btn = Button.new()
 	_settings_btn.text = "Settings"
-	_settings_btn.add_theme_font_size_override("font_size", int(_p(0.055)))
+	_settings_btn.add_theme_font_size_override("font_size", int(_p(0.052)))
 	_settings_btn.custom_minimum_size = Vector2(btn_w, set_h)
 	_settings_btn.anchor_left   = 0.5; _settings_btn.anchor_right  = 0.5
 	_settings_btn.anchor_top    = 1.0; _settings_btn.anchor_bottom = 1.0
@@ -3973,11 +4028,14 @@ func _build_start_ui() -> void:
 	_settings_btn.offset_right  =  btn_w * 0.5
 	_settings_btn.offset_bottom = base_bottom
 	_settings_btn.offset_top    = base_bottom - set_h
-	_settings_btn.pressed.connect(_open_settings)
+	_settings_btn.pressed.connect(func():
+		play_sfx("ui_open")
+		_open_settings()
+	)
 	UITheme.apply_ghost_button(_settings_btn)
 	_ui_root.add_child(_settings_btn)
 
-	# PLAY — above Settings
+	# PLAY — top
 	_play_btn = Button.new()
 	_play_btn.disabled = false
 	_play_btn.text = "PLAY"
@@ -3987,110 +4045,82 @@ func _build_start_ui() -> void:
 	_play_btn.anchor_top    = 1.0; _play_btn.anchor_bottom = 1.0
 	_play_btn.offset_left   = -btn_w * 0.5
 	_play_btn.offset_right  =  btn_w * 0.5
-	_play_btn.offset_bottom = base_bottom - set_h - gap - shop_h - gap
-	_play_btn.offset_top    = base_bottom - set_h - gap - shop_h - gap - play_h
+	_play_btn.offset_bottom = base_bottom - set_h - gap - inv_h - gap
+	_play_btn.offset_top    = base_bottom - set_h - gap - inv_h - gap - play_h
 	_play_btn.pressed.connect(_on_play_pressed)
 	UITheme.apply_play_button(_play_btn)
 	_ui_root.add_child(_play_btn)
 
-	# ── "Get gift cards" — PLAY'ın hemen altında, kalıcı giriş ──
-	# Popup her açılışta çıkıyor ama tek başına yeterli değil: oyuncu "Not now"
-	# deyip geçtikten sonra da mağazaya giden bir yol HER ZAMAN lobide dursun
-	# diye bu buton var.
-	#
-	# Settings ile BİREBİR aynı buton ailesi: apply_ghost_button() → aynı krem
-	# nine-patch, aynı kahverengi kenarlık, aynı yükseklik, aynı koyu yazı.
-	# Tek farkı soldaki küçük NimShop logosu — markayı renk değil logo taşıyor,
-	# böylece lobinin sıcak/krem düzeni hiç bozulmuyor. (Önceki turuncu
-	# kenarlıklı hâli komşu butonlarla uyumsuzdu.)
-	_nimshop_btn = Button.new()
-	_nimshop_btn.custom_minimum_size = Vector2(btn_w, shop_h)
-	_nimshop_btn.anchor_left   = 0.5; _nimshop_btn.anchor_right  = 0.5
-	_nimshop_btn.anchor_top    = 1.0; _nimshop_btn.anchor_bottom = 1.0
-	_nimshop_btn.offset_left   = -btn_w * 0.5
-	_nimshop_btn.offset_right  =  btn_w * 0.5
-	_nimshop_btn.offset_bottom = base_bottom - set_h - gap
-	_nimshop_btn.offset_top    = base_bottom - set_h - gap - shop_h
-	# İçerik metni butonun kendi "text"i DEĞİL: logo + yazı tek bir grup olarak
-	# ORTALANIYOR. Önceki hâlde logo en sola yapışık, yazı ortada duruyordu —
-	# sağda kocaman boşluk kalıyordu, dengesiz görünüyordu.
-	_nimshop_btn.text = ""
-	UITheme.apply_ghost_button(_nimshop_btn)
-	var _ns_center := CenterContainer.new()
-	_ns_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	# OPTİK ORTALAMA DÜZELTMESİ: pixel fontun (KartwoFilled) ascent'i
-	# descent'inden büyük. Kutu matematiksel olarak tam ortalansa da yazı
-	# göze ~1.5px yukarıda duruyordu (ölçtüm: logo merkezi buton merkezinde,
-	# yazı merkezi 1.5px yukarıda). Grubu tam o kadar aşağı itiyorum:
-	# yazı tam ortalanıyor, logo 1.5px aşağı iniyor — gözle görülmez.
-	var _optik_dy := _p(0.0042)
-	_ns_center.offset_top    += _optik_dy
-	_ns_center.offset_bottom += _optik_dy
-	_ns_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_nimshop_btn.add_child(_ns_center)
-	var _ns_hb := HBoxContainer.new()
-	_ns_hb.add_theme_constant_override("separation", int(_p(0.016)))
-	_ns_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_ns_center.add_child(_ns_hb)
-	var _ns_logo := TextureRect.new()
-	_ns_logo.texture = load("res://assets/logo/nimshop_brand.png")
-	var _ns_lsz := int(_p(0.054))
-	_ns_logo.custom_minimum_size = Vector2(_ns_lsz, _ns_lsz)
-	_ns_logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_ns_logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_ns_logo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_ns_logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_ns_hb.add_child(_ns_logo)
-	var _ns_lbl := Label.new()
-	_ns_lbl.text = "Get gift cards"
-	_ns_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_ns_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	UITheme.apply_label(_ns_lbl, UITheme.COL_TEXT_DARK, int(_p(0.048)))
-	_ns_hb.add_child(_ns_lbl)
-	_nimshop_btn.pressed.connect(_open_nimshop)
-	_ui_root.add_child(_nimshop_btn)
+	# INVENTORY (Wardrobe + Heroes + Chests) — middle
+	_nimshop_btn = null
+	_inventory_btn = Button.new()
+	_inventory_btn.custom_minimum_size = Vector2(btn_w, inv_h)
+	_inventory_btn.anchor_left   = 0.5; _inventory_btn.anchor_right  = 0.5
+	_inventory_btn.anchor_top    = 1.0; _inventory_btn.anchor_bottom = 1.0
+	_inventory_btn.offset_left   = -btn_w * 0.5
+	_inventory_btn.offset_right  =  btn_w * 0.5
+	_inventory_btn.offset_bottom = base_bottom - set_h - gap
+	_inventory_btn.offset_top    = base_bottom - set_h - gap - inv_h
+	_inventory_btn.text = ""
+	UITheme.apply_ghost_button(_inventory_btn)
+	var _inv_center := CenterContainer.new()
+	_inv_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var _optik_dy := _p(0.0035)
+	_inv_center.offset_top    += _optik_dy
+	_inv_center.offset_bottom += _optik_dy
+	_inv_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_inventory_btn.add_child(_inv_center)
+	var _inv_hb := HBoxContainer.new()
+	_inv_hb.add_theme_constant_override("separation", int(_p(0.016)))
+	_inv_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_inv_center.add_child(_inv_hb)
+	var _inv_icon := TextureRect.new()
+	if ResourceLoader.exists("res://assets/items/treasure_chest.png"):
+		_inv_icon.texture = load("res://assets/items/treasure_chest.png")
+	var _inv_isz := int(_p(0.052))
+	_inv_icon.custom_minimum_size = Vector2(_inv_isz, _inv_isz)
+	_inv_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_inv_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_inv_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_inv_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_inv_hb.add_child(_inv_icon)
+	_inventory_lbl = Label.new()
+	_inventory_lbl.text = "Inventory"
+	_inventory_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_inventory_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UITheme.apply_label(_inventory_lbl, UITheme.COL_TEXT_DARK, int(_p(0.044)))
+	_inv_hb.add_child(_inventory_lbl)
+	_inventory_btn.pressed.connect(func():
+		play_sfx("ui_click")
+		_open_customize_panel("chests" if _chests_count > 0 else "chars")
+	)
+	_ui_root.add_child(_inventory_btn)
+	_update_inventory_badge()
 
-	# Error/connection banners now go through the global Toast singleton
-	# (see Toast.gd) — call Toast.show_banner("...") wherever needed.
-
-
-
-	# ── Entrance animation — fade in + title from top, buttons from bottom ──
+	# ── Entrance animation ──
 	var intro := create_tween()
 	if intro:
 		intro.set_parallel(true)
-		# Overall fade in
-		intro.tween_property(_ui_root, "modulate:a", 1.0, 0.45).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		# Title slides down from above — animate the anchor container
+		intro.tween_property(_ui_root, "modulate:a", 1.0, 0.42).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		var t_orig_top    := title_anchor.offset_top
 		var t_orig_bottom := title_anchor.offset_bottom
 		title_anchor.offset_top    -= int(_p(0.06))
 		title_anchor.offset_bottom -= int(_p(0.06))
-		intro.tween_property(title_anchor, "offset_top",    t_orig_top,    0.40).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		intro.tween_property(title_anchor, "offset_bottom", t_orig_bottom, 0.40).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		# Character selector slides in from the left
-		sel_pc.offset_left  -= int(_p(0.08))
-		sel_pc.offset_right -= int(_p(0.08))
-		intro.tween_property(sel_pc, "offset_left",  -int(_p(0.40)), 0.38).set_delay(0.08).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		intro.tween_property(sel_pc, "offset_right",  int(_p(0.40)), 0.38).set_delay(0.08).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		# Buttons come up from below
-		_play_btn.offset_top    += int(_p(0.06))
-		_play_btn.offset_bottom += int(_p(0.06))
-		if is_instance_valid(_nimshop_btn):
-			_nimshop_btn.offset_top    += int(_p(0.06))
-			_nimshop_btn.offset_bottom += int(_p(0.06))
-		var _base := base_bottom  # same equal-margin position computed above, not a fixed screen offset
-		var _set_h2 := int(_p(0.080))
-		var _play_h2 := int(_p(0.105))
-		var _gap2 := int(_p(0.034))   # must match `gap` above
-		intro.tween_property(_settings_btn, "offset_top",    _base - _set_h2,              0.36).set_delay(0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		intro.tween_property(_settings_btn, "offset_bottom", _base,                         0.36).set_delay(0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		intro.tween_property(_play_btn, "offset_top",    _base - set_h - gap - shop_h - gap - play_h, 0.38).set_delay(0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		intro.tween_property(_play_btn, "offset_bottom", _base - set_h - gap - shop_h - gap,         0.38).set_delay(0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		# NimShop barı da aynı anda aşağıdan gelir (PLAY ile aynı gecikme).
-		if is_instance_valid(_nimshop_btn):
-			intro.tween_property(_nimshop_btn, "offset_top",    _base - set_h - gap - shop_h, 0.38).set_delay(0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-			intro.tween_property(_nimshop_btn, "offset_bottom", _base - set_h - gap,         0.38).set_delay(0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		intro.tween_property(title_anchor, "offset_top",    t_orig_top,    0.38).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		intro.tween_property(title_anchor, "offset_bottom", t_orig_bottom, 0.38).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_play_btn.offset_top    += int(_p(0.05))
+		_play_btn.offset_bottom += int(_p(0.05))
+		if is_instance_valid(_inventory_btn):
+			_inventory_btn.offset_top    += int(_p(0.05))
+			_inventory_btn.offset_bottom += int(_p(0.05))
+		var _base := base_bottom
+		intro.tween_property(_settings_btn, "offset_top",    _base - set_h,                         0.34).set_delay(0.10).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		intro.tween_property(_settings_btn, "offset_bottom", _base,                                 0.34).set_delay(0.10).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		intro.tween_property(_play_btn, "offset_top",    _base - set_h - gap - inv_h - gap - play_h, 0.36).set_delay(0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		intro.tween_property(_play_btn, "offset_bottom", _base - set_h - gap - inv_h - gap,          0.36).set_delay(0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		if is_instance_valid(_inventory_btn):
+			intro.tween_property(_inventory_btn, "offset_top",    _base - set_h - gap - inv_h, 0.36).set_delay(0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			intro.tween_property(_inventory_btn, "offset_bottom", _base - set_h - gap,         0.36).set_delay(0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 	# ── Idle animations (start after intro) ──────────────────
 	await get_tree().create_timer(0.25).timeout
@@ -4116,47 +4146,26 @@ func _build_start_ui() -> void:
 	# than a skipped idle animation. So: only the three tween blocks are
 	# conditional, everything after them still runs unconditionally.
 	var _idle_targets_valid := is_instance_valid(self) and is_inside_tree() \
-		and is_instance_valid(title_lbl) and is_instance_valid(_play_btn) and is_instance_valid(sel_pc)
+		and is_instance_valid(title_lbl) and is_instance_valid(_play_btn)
 
 	if _idle_targets_valid:
-		# Title breathes — scale on label with pivot at centre
-		# pivot_offset was set above after the first process frame
 		_title_tw = create_tween()
 		if _title_tw:
 			_title_tw.set_loops()
 			_title_tw.tween_property(title_lbl, "scale", Vector2(1.05, 1.05), 0.9).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 			_title_tw.tween_property(title_lbl, "scale", Vector2(0.95, 0.95), 0.9).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-		# Keep pivot centred if window resizes
 		title_lbl.resized.connect(func(): title_lbl.pivot_offset = title_lbl.size * 0.5)
 
-		# PLAY button glows
 		_play_tw = create_tween()
 		if _play_tw:
 			_play_tw.set_loops()
 			_play_tw.tween_property(_play_btn, "modulate", Color(1.0, 1.0, 0.75, 1.0), 0.55).set_trans(Tween.TRANS_SINE)
 			_play_tw.tween_property(_play_btn, "modulate", Color(1.0, 1.0, 1.0,  1.0), 0.55).set_trans(Tween.TRANS_SINE)
-
-		# Character selector bobs up and down slightly
-		_sel_tw = create_tween()
-		if _sel_tw:
-			_sel_tw.set_loops()
-			_sel_tw.tween_property(sel_pc, "offset_top",    sel_pc.offset_top    - int(_p(0.012)), 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-			_sel_tw.tween_property(sel_pc, "offset_bottom", sel_pc.offset_bottom - int(_p(0.012)), 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-			_sel_tw.tween_property(sel_pc, "offset_top",    sel_pc.offset_top,                     0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-			_sel_tw.tween_property(sel_pc, "offset_bottom", sel_pc.offset_bottom,                  0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_sel_tw = null
 
 	_build_settings_popup()
 	_build_bottom_bar()
 	_build_quest_panel()
-	_check_vsroom_deeplink()
-	# Native "Play Again after a VS match" hand-off (web goes through the URL
-	# deeplink above). Consume it once so a later normal launch stays on home.
-	if _pending_vs_result_room != "":
-		var _vs_res_id := _pending_vs_result_room
-		_pending_vs_result_room = ""
-		_open_vs_panel()
-		if is_instance_valid(_vs_panel) and _vs_panel.has_method("open_room"):
-			_vs_panel.call("open_room", _vs_res_id)
 	_build_streak_badge()
 	# BUG FIX: "streak button sometimes just isn't there" — _build_streak_badge()
 	# always creates the badge HIDDEN (visible=false) and only _update_streak_
@@ -4173,10 +4182,6 @@ func _build_start_ui() -> void:
 	# safely if we're not authenticated yet — no need to gate this).
 	_update_streak_badge()
 	_fetch_streak_status()
-	_maybe_show_onboarding()
-	if not is_instance_valid(_onboarding_overlay):
-		_maybe_show_space_update()   # onboarding çıkmadıysa (eski oyuncu) update kartı direkt
-	_maybe_show_shop_popup()     # her açılışta: iki intro kartı da kapalıysa doğrudan NimShop kartı
 	_check_pending_submissions()
 
 
@@ -4247,18 +4252,14 @@ func _build_bottom_bar() -> void:
 	_bottom_bar.add_child(row)
 
 	var tabs := [
-		{"id": "quests",      "lucide": "zap",        "label": "Quests"},
-		{"id": "stats",       "lucide": "bar-chart-2", "label": "Statistics"},
-		{"id": "leaderboard", "lucide": "trophy",      "label": "Leaderboard"},
-		{"id": "vs",          "lucide": "gamepad-2",   "label": "VS"},
+		{"id": "quests",      "lucide": "zap",         "label": "Quests"},
+		{"id": "stats",       "lucide": "bar-chart-2", "label": "Stats"},
+		{"id": "leaderboard", "lucide": "trophy",      "label": "Ranks"},
 	]
 	for t in tabs:
 		var btn := _make_tab_button(t.lucide, t.label, t.id)
 		_tab_btns[t.id] = btn
 		row.add_child(btn)
-
-	# Start the "it's your turn" VS badge (immediate fetch + 30s poll).
-	_start_vs_badge_polling()
 
 
 func _make_tab_button(lucide_name: String, label: String, tab_id: String) -> Button:
@@ -4321,49 +4322,6 @@ func _make_tab_button(lucide_name: String, label: String, tab_id: String) -> But
 	vbox.add_child(lbl)
 	btn.set_meta("lucide_label", lbl)
 
-	# Notification badge — only the VS tab carries one. Small red pill that hugs
-	# the top-right corner OF THE ICON ITSELF (parented to `ic`, not the button)
-	# so the "1" always sits right beside the gamepad icon on every screen size,
-	# instead of drifting off in the button's far corner. Shows how many matches
-	# are waiting on the player ("it's your turn"); hidden when zero.
-	if tab_id == "vs":
-		# Icon tint already moved to self_modulate above (for all tabs), so the
-		# badge child added here is never affected by the tab coloring.
-		ic.clip_contents = false
-		var badge := Label.new()
-		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		badge.vertical_alignment   = VERTICAL_ALIGNMENT_CENTER
-		badge.z_index = 30
-		badge.clip_contents = false
-		var bstyle := StyleBoxFlat.new()
-		bstyle.bg_color = Color(0.850, 0.140, 0.140)  # alarm red
-		bstyle.set_corner_radius_all(int(ic_size * 0.5))
-		bstyle.content_margin_left   = int(ic_size * 0.18)
-		bstyle.content_margin_right  = int(ic_size * 0.18)
-		bstyle.content_margin_top    = int(ic_size * 0.02)
-		bstyle.content_margin_bottom = int(ic_size * 0.02)
-		badge.add_theme_stylebox_override("normal", bstyle)
-		UITheme.apply_label(badge, Color(1, 1, 1), int(ic_size * 0.5))
-		badge.add_theme_color_override("font_color", Color(1, 1, 1))
-		# Sit the badge's CENTER on the icon's top-right corner region so it
-		# hugs/overlaps the icon instead of floating detached above it. Anchor
-		# point is pulled slightly inside the icon (0.80, 0.20) and the badge
-		# grows out in both directions from there, centered on that point.
-		badge.anchor_left = 0.80
-		badge.anchor_right = 0.80
-		badge.anchor_top = 0.20
-		badge.anchor_bottom = 0.20
-		badge.grow_horizontal = Control.GROW_DIRECTION_BOTH
-		badge.grow_vertical    = Control.GROW_DIRECTION_BOTH
-		badge.offset_left = 0
-		badge.offset_right = 0
-		badge.offset_top = 0
-		badge.offset_bottom = 0
-		badge.visible = false
-		ic.add_child(badge)
-		_vs_badge_lbl = badge
-
 	btn.pressed.connect(func(): _on_tab_pressed(tab_id))
 	return btn
 
@@ -4405,20 +4363,16 @@ func _hide_other_panels(keep: String) -> void:
 	if keep != "quests"      and is_instance_valid(_quest_panel):      _quest_panel.hide_panel()
 	if keep != "leaderboard" and is_instance_valid(_leaderboard_panel): _leaderboard_panel.hide_panel()
 	if keep != "stats"       and is_instance_valid(_stats_panel):      _stats_panel.hide_panel()
-	if keep != "vs"          and is_instance_valid(_vs_panel):         _vs_panel.hide_panel()
 
 
 func _on_tab_pressed(tab_id: String) -> void:
-	# Any tab interaction is a good moment to refresh the VS badge (e.g. the
-	# player just closed the VS panel after playing a pending match).
-	_fetch_vs_badge()
+	play_sfx("ui_tab")
 	# Pressing the same tab again closes it
 	if _active_tab == tab_id:
 		match tab_id:
 			"quests":      if is_instance_valid(_quest_panel):      _quest_panel.hide_panel()
 			"leaderboard": if is_instance_valid(_leaderboard_panel): _leaderboard_panel.hide_panel()
 			"stats":       if is_instance_valid(_stats_panel):      _stats_panel.hide_panel()
-			"vs":          if is_instance_valid(_vs_panel):         _vs_panel.hide_panel()
 		_deactivate_tab()
 		return
 
@@ -4432,190 +4386,40 @@ func _on_tab_pressed(tab_id: String) -> void:
 			if is_instance_valid(_leaderboard_panel): _leaderboard_panel.show_panel()
 		"stats":
 			if is_instance_valid(_stats_panel):      _stats_panel.show_panel()
-		"vs":
-			# _open_vs_panel() lazily builds _vs_panel via _build_vs_panel() on
-			# first use (see that function) — same entry point the "?vsroom=<id>"
-			# deep-link handler already uses, just reached from the bottom nav
-			# bar now instead of only a shared link. It has its own _started
-			# guard (no-op mid-game), matching how the other tab buttons are
-			# only reachable from the lobby anyway.
-			_open_vs_panel()
 
 
-## Invite link support — "?vs=<id>" in the URL (see backend vsRoomInviteURL).
-## Someone who clicks a shared VS link lands here, gets the VS panel opened
-## straight to that room's detail/join view instead of the empty room list.
-## Older links used "?vsroom=<id>" — still accepted for backward compatibility.
-func _check_vsroom_deeplink() -> void:
-	if not OS.has_feature("web"): return
-	var url_raw = JavaScriptBridge.eval("window.location.search", true)
-	if url_raw == null: return
-	var url_str := str(url_raw)
-	var room_id := _query_param(url_str, "vs")
-	if room_id == "":
-		room_id = _query_param(url_str, "vsroom")
-	print("[VSDEEPLINK] search=%s parsed_room_id=%s _started=%s" % [url_str, room_id, str(_started)])
-	if room_id == "": return
-	_open_vs_panel()
-	print("[VSDEEPLINK] after _open_vs_panel vs_panel_valid=%s" % str(is_instance_valid(_vs_panel)))
-	if is_instance_valid(_vs_panel) and _vs_panel.has_method("open_room"):
-		_vs_panel.call("open_room", room_id)
-
-
-## Extracts a query-param value from a "?a=1&b=2" search string. Matches the
-## key only as a whole param (preceded by '?' or '&'), so "vs" never
-## accidentally matches inside "vsroom" (or any other key).
-func _query_param(search: String, key: String) -> String:
-	var needle := key + "="
-	var idx := search.find(needle)
-	while idx >= 0:
-		var prev_ok := idx == 0 or search[idx - 1] == "?" or search[idx - 1] == "&"
-		if prev_ok:
-			return search.substr(idx + needle.length()).split("&")[0]
-		idx = search.find(needle, idx + 1)
-	return ""
-
-
-## VS Rooms — async 1v1 challenge panel, opened from the main-menu VS button.
-func _open_vs_panel() -> void:
-	_start_bgm_if_needed()
-	if _started: return
-	if not is_instance_valid(_vs_panel):
-		_build_vs_panel()
-	_vs_panel.call("show_panel")
-
-
-func _open_customize_panel() -> void:
+func _open_customize_panel(initial_tab: String = "") -> void:
 	if not is_instance_valid(_customize_panel):
 		_build_customize_panel()
-	_customize_panel.call("show_panel")
+	if not _profile_data.is_empty() and _customize_panel.has_method("apply_profile"):
+		_customize_panel.call("apply_profile", _profile_data)
+	_customize_panel.call("show_panel", initial_tab)
 
 
 func _build_customize_panel() -> void:
 	_customize_panel = CanvasLayer.new()
 	_customize_panel.set_script(load("res://scripts/CustomizePanel.gd"))
-	_customize_panel.layer = 16
+	_customize_panel.layer = 22
 	add_child(_customize_panel)
 	var pid := nimiq_address if nimiq_address != "" else nimiq_device_id
-	_customize_panel.call("setup", pid)
+	_customize_panel.call("setup", pid, self)
 	if _auth_token != "":
 		_customize_panel.call("set_auth_token", _auth_token)
-	# Push equipped cosmetics straight onto the live player preview (menu
-	# idle pose and in-run alike — Player.gd's set_cosmetics() is safe to
-	# call from either context).
 	_customize_panel.connect("cosmetics_changed", func(equipped: Dictionary):
+		_equipped_cosmetics = equipped
 		if is_instance_valid(_player) and _player.has_method("set_cosmetics"):
 			_player.call("set_cosmetics", equipped)
 	)
-
-
-func _build_vs_panel() -> void:
-	_vs_panel = CanvasLayer.new()
-	_vs_panel.set_script(load("res://scripts/VSPanel.gd"))
-	_vs_panel.layer = 16   # above quest/stats/leaderboard (15)
-	add_child(_vs_panel)
-	var pid := nimiq_address if nimiq_address != "" else nimiq_device_id
-	_vs_panel.call("setup", pid)
-	_vs_panel.connect("play_requested", _start_vs_round)
-	_vs_panel.connect("replay_requested", func(seed: int, log: PackedByteArray, char_idx: int, nick: String, player_seed: int, address: String, gyro_active: bool = false):
-		if _started: return
-		_block_lb_replay = false
-		await _start_replay(seed, log, char_idx, "vs", player_seed, nick, address, gyro_active)
+	_customize_panel.connect("character_changed", func(char_idx: int):
+		_char_index = clampi(char_idx, 0, CHAR_NAMES.size() - 1)
+		if is_instance_valid(_char_lbl):
+			_char_lbl.text = "%s" % CHAR_NAMES[_char_index]
+		if is_instance_valid(_player) and _player.has_method("set_char"):
+			_player.call("set_char", _char_index)
 	)
-	# Same tab-deactivate wiring quests/leaderboard/stats already have — without
-	# this, closing VS via its own in-panel close button (rather than tapping
-	# the bottom-bar "VS" tab again) left that tab looking permanently active.
-	_vs_panel.connect("closed", func(): _deactivate_tab())
-	_vs_panel.connect("connect_requested", _request_wallet_connect)
-	_vs_panel.connect("profile_requested", func(player_id: String):
-		if is_instance_valid(_profile_card_panel):
-			_profile_card_panel.call("open_profile", player_id))
-	_sync_panels()
-
-
-## Called by VSPanel when the player presses "Play" on their side of a room.
-## seed_str: the room's fixed seed (decimal string, int64-safe) — BOTH sides
-## of a VS match play this exact same seed, never a locally-random one.
-func _start_vs_round(room_id: String, role: String, seed_str: String) -> void:
-	if _started: return
-
-	# See _rearm_gyro_if_needed()'s doc comment — VS matches are a separate
-	# live-gameplay entry point from Play/_on_play_pressed() and were missing
-	# this entirely, which is exactly why gyro could work from the main lobby
-	# but not from a VS room after a fresh reload.
-	await _rearm_gyro_if_needed()
-	if _started: return
-
-	if _auth_token == "":
-		print("[VS] play pressed — not signed in, requesting auth")
-		if is_instance_valid(_nimiq_bridge) and not _nimiq_bridge.auth_verified:
-			_nimiq_bridge._do_sign_auth()
-		var _conn_s := _nimiq_bridge.connect("auth_success", func(_t, _p):
-			# GUARD: only start the VS round if THIS sign was the one the player's
-			# VS "Play" tap kicked off (non-silent). A passive/background auto-sign
-			# (silent=true, fired by NimiqBridge on its own in the lobby) that
-			# happens to resolve while this one-shot is armed must NOT launch an
-			# unrequested match — that's the "game started itself right after
-			# opening, without me pressing anything" bug. On a silent success just
-			# settle authed; the player's next real Play tap starts instantly.
-			if is_instance_valid(_nimiq_bridge) and bool(_nimiq_bridge.get("_silent_sign_attempt")):
-				print("[VS] auth_success was a background/silent sign — NOT auto-starting the VS round")
-				return
-			_start_vs_round(room_id, role, seed_str)
-		, CONNECT_ONE_SHOT)
-		return
-
-	_started = true
-	_block_lb_replay = true
-	if is_instance_valid(_leaderboard_panel): _leaderboard_panel.hide_panel()
-	if is_instance_valid(_stats_panel):       _stats_panel.hide_panel()
-	if is_instance_valid(_quest_panel):       _quest_panel.hide_panel()
-	if is_instance_valid(_vs_panel):          _vs_panel.hide_panel()
-
-	var seed_val : int = int(seed_str)
-	# SAFETY: a VS round MUST run the room's fixed seed. If it somehow arrived
-	# empty/0 (e.g. the room was rendered from a stale fetch before the seed was
-	# revealed), starting anyway would fall back to a random local seed and fail
-	# server-side with vs_room_seed_mismatch. Refuse instead and let the player
-	# reopen the room (a fresh fetch includes the seed once both sides have paid).
-	if seed_val == 0:
-		print("[VS] refusing to start — room seed missing/0 (stale fetch); reopen the room")
-		_started = false
-		var t := Toast.get_instance()
-		if t: t.show_toast("Couldn't load the match — reopen it and try again.", Toast.Kind.WARN)
-		return
-
-	if is_instance_valid(_gm):
-		_gm.set("vs_room_id", room_id)
-		_gm.set("vs_role",    role)
-
-	# Update-mode guard (same as _do_start_game's own check).
-	if _update_active:
-		_started = false
-		var t0 := Toast.get_instance()
-		if t0: t0.show_toast(_update_message, Toast.Kind.WARN)
-		return
-
-	# Build the match level from the room's fixed seed FIRST — with the player
-	# held frozen — and ONLY THEN run the 3-2-1 over it, exactly like replays do
-	# (_start_replay). Previously the countdown ran over the lobby and the real
-	# level swapped in AFTER "1", which looked like the level "suddenly changed".
-	_vs_countdown_pending = true
-	if is_instance_valid(_ui_layer): _ui_layer.visible = false
-	if is_instance_valid(_ui_root):  _ui_root.modulate.a = 0.0   # hide lobby UI (countdown covers)
-	if is_instance_valid(_hud):      _hud.visible = true
-	if is_instance_valid(_player) and _player.has_method("reset_to_idle"):
-		_player.call("reset_to_idle")
-	if is_instance_valid(_gm):
-		_gm.set("_game_over", false)
-		_gm.call("_start_session", seed_val)   # builds level; frozen (see _on_gm_ready guard)
-	# One frame so the real level renders behind the countdown.
-	await get_tree().process_frame
-	await _show_replay_countdown()
-	# GO — release the player into the live run.
-	_vs_countdown_pending = false
-	if is_instance_valid(_player) and _player.has_method("activate"):
-		_player.activate()
+	_customize_panel.connect("profile_updated", func(prof: Dictionary):
+		_apply_server_profile(prof)
+	)
 
 
 func _build_quest_panel() -> void:
@@ -4629,6 +4433,10 @@ func _build_quest_panel() -> void:
 	# closed: panel X or outside click — just reset tab color
 	_quest_panel.connect("closed", func(): _deactivate_tab())
 	_quest_panel.connect("connect_requested", _request_wallet_connect)
+	_quest_panel.connect("profile_updated", func(prof: Dictionary):
+		_apply_server_profile(prof)
+		play_sfx("chest_open")
+	)
 
 	_leaderboard_panel = CanvasLayer.new()
 	_leaderboard_panel.set_script(load("res://scripts/LeaderboardPanel.gd"))
@@ -4637,6 +4445,10 @@ func _build_quest_panel() -> void:
 	_leaderboard_panel.call("setup")
 	_leaderboard_panel.connect("closed", func(): _deactivate_tab())
 	_leaderboard_panel.connect("replay_requested", _on_leaderboard_replay_requested)
+	_leaderboard_panel.connect("profile_updated", func(prof: Dictionary):
+		_apply_server_profile(prof)
+		play_sfx("chest_open")
+	)
 	# LeaderboardPanel handles wallet connection internally via NimiqJS.request_account
 
 	# Profile card — opened from either LeaderboardPanel (tap a row) or
@@ -4661,13 +4473,11 @@ func _build_quest_panel() -> void:
 	_stats_panel.call("setup", _gm)
 	# token _sync_panels() ile gelecek
 	_stats_panel.connect("closed", func(): _deactivate_tab())
-	_stats_panel.connect("replay_requested", func(seed: int, log: PackedByteArray, char_idx: int, nick: String, player_seed: int, gyro_active: bool = false):
+	_stats_panel.connect("replay_requested", func(seed: int, log: PackedByteArray, char_idx: int, nick: String, player_seed: int, gyro_active: bool = false, cosmetics: Dictionary = {}):
 		if _started: return
 		_block_lb_replay = false
-		# Stats panel only ever shows YOUR OWN recent games — use your own
-		# name/address for the watch badge, same as the game_over replay path.
 		var own_name := _player_nickname if _player_nickname != "" else "You"
-		await _start_replay(seed, log, char_idx, "stats", player_seed, own_name, nimiq_address, gyro_active)
+		await _start_replay(seed, log, char_idx, "stats", player_seed, own_name, nimiq_address, gyro_active, cosmetics)
 	)
 	_stats_panel.connect("connect_requested", _request_wallet_connect)
 
@@ -4678,10 +4488,12 @@ func _build_quest_panel() -> void:
 	_streak_panel.layer = 15
 	add_child(_streak_panel)
 	_streak_panel.call("setup")
+	_streak_panel.connect("profile_updated", func(prof: Dictionary):
+		_apply_server_profile(prof)
+		play_sfx("chest_open")
+		_fetch_streak_status()
+	)
 	_streak_panel.connect("closed", func():
-		# Refresh the badge's small claimable-amount hint in case something
-		# changed while the panel was open (claimed, or newly became
-		# claimable after a day rollover mid-session).
 		_fetch_streak_status()
 	)
 
@@ -4906,11 +4718,17 @@ func _build_settings_popup() -> void:
 	_sound_icon = snd_ic
 
 	var snd_hdr_lbl := Label.new()
-	snd_hdr_lbl.text = "Sound"
+	snd_hdr_lbl.text = "Master Sound"
 	snd_hdr_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	snd_hdr_lbl.vertical_alignment    = VERTICAL_ALIGNMENT_CENTER
 	UITheme.apply_label(snd_hdr_lbl, S_BROWN, fs)
 	snd_hdr_row.add_child(snd_hdr_lbl)
+
+	var master_pct_lbl := Label.new()
+	master_pct_lbl.text = "OFF" if _muted else ("%d%%" % int(round(_volume * 100.0)))
+	master_pct_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	UITheme.apply_label(master_pct_lbl, S_MID, int(_p(0.030)))
+	snd_hdr_row.add_child(master_pct_lbl)
 
 	_sound_toggle = CheckButton.new()
 	UITheme.apply_toggle_button(_sound_toggle)
@@ -4918,6 +4736,8 @@ func _build_settings_popup() -> void:
 	_sound_toggle.toggled.connect(func(p: bool):
 		_on_sound_toggled(p)
 		_save_settings()
+		if is_instance_valid(master_pct_lbl):
+			master_pct_lbl.text = ("%d%%" % int(round(_volume * 100.0))) if p else "OFF"
 		if is_instance_valid(snd_ic):
 			var t : Texture2D = _snd_icon_tex.call(_volume, not p)
 			if t: snd_ic.texture = t
@@ -4925,33 +4745,43 @@ func _build_settings_popup() -> void:
 	)
 	snd_hdr_row.add_child(_sound_toggle)
 
-	# Master volume slider
+	# Master volume slider — ALWAYS editable so dragging above 0 cleanly unmutes!
 	_volume_slider = HSlider.new()
 	_volume_slider.min_value = 0.0; _volume_slider.max_value = 1.0
 	_volume_slider.step = 0.01;     _volume_slider.value = _volume
-	_volume_slider.custom_minimum_size   = Vector2(0, int(_p(0.044)))
+	_volume_slider.custom_minimum_size   = Vector2(0, int(_p(0.048)))
 	_volume_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_volume_slider.editable = not _muted
+	_volume_slider.scrollable            = false
+	_volume_slider.mouse_filter          = Control.MOUSE_FILTER_STOP
+	_volume_slider.editable              = true
 	UITheme.apply_slider(_volume_slider)
-	_volume_slider.value_changed.connect(_on_volume_changed)
 	_volume_slider.value_changed.connect(func(val: float):
+		if _muted and val > 0.01:
+			_muted = false
+			if is_instance_valid(_sound_toggle):
+				_sound_toggle.set_pressed_no_signal(true)
+			_bgm_started = false
+			_start_bgm_if_needed()
+		_on_volume_changed(val)
+		if is_instance_valid(master_pct_lbl):
+			master_pct_lbl.text = "OFF" if _muted else ("%d%%" % int(round(val * 100.0)))
 		if is_instance_valid(snd_ic):
 			var t : Texture2D = _snd_icon_tex.call(val, _muted)
 			if t: snd_ic.texture = t
 	)
+	_volume_slider.drag_ended.connect(func(changed: bool):
+		if changed and not _muted:
+			play_sfx("ui_click")
+	)
 	snd_vbox.add_child(_volume_slider)
 
-	# per-sound slider listesi — master toggle off yapınca hepsini dim et
 	var _per_sliders : Array[HSlider] = []
 
-	# Helper: build a per-sound row (icon | label | toggle | volume slider)
-	# icon_key: "icon_sound_on" için volume seviyesine göre volume-2/volume-x seçer,
-	#           "icon_music" için music ikonu sabit kalır.
 	var _make_sound_row := func(label: String, enabled: bool, volume: float,
 			on_toggle: Callable, on_volume: Callable, icon_key: String = "icon_sound_on",
-			get_enabled: Callable = Callable()) -> HSlider:
+			get_enabled: Callable = Callable(), preview_sfx: String = "") -> HSlider:
 		var row_vbox := VBoxContainer.new()
-		row_vbox.add_theme_constant_override("separation", int(_p(0.004)))
+		row_vbox.add_theme_constant_override("separation", int(_p(0.006)))
 		row_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		snd_vbox.add_child(row_vbox)
 
@@ -4963,7 +4793,6 @@ func _build_settings_popup() -> void:
 		row_vbox.add_child(row)
 
 		var at2 := UITheme.get_theme_assets()
-		# volume seviyesine göre dinamik ikon seç (müzik satırı hariç sabit)
 		var _row_icon_path := func(is_on: bool, vol: float) -> String:
 			if icon_key == "icon_music":
 				return at2.get("icon_music", "")
@@ -4988,52 +4817,59 @@ func _build_settings_popup() -> void:
 		lbl.text = label
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		lbl.vertical_alignment    = VERTICAL_ALIGNMENT_CENTER
-		UITheme.apply_label(lbl, S_BROWN, int(_p(0.034)))
+		UITheme.apply_label(lbl, S_BROWN, int(_p(0.032)))
 		row.add_child(lbl)
+
+		var pct_lbl := Label.new()
+		pct_lbl.text = ("%d%%" % int(round(volume * 100.0))) if (enabled and not _muted) else "OFF"
+		pct_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		UITheme.apply_label(pct_lbl, S_MID, int(_p(0.028)))
+		row.add_child(pct_lbl)
 
 		var toggle := CheckButton.new()
 		UITheme.apply_toggle_button(toggle)
-		# Match the master-toggle handler below: if Sound is already off at
-		# the moment this panel is first built (e.g. loaded muted from a
-		# saved setting), show this row as off too instead of contradicting
-		# the master right out of the gate — the real `enabled` state is
-		# untouched, still readable via this row's "get_enabled" getter, and
-		# gets restored the moment master is switched back on.
 		toggle.button_pressed = enabled and not _muted
 		toggle.disabled       = _muted
 		toggle.toggled.connect(on_toggle)
 		row.add_child(toggle)
 
 		var slider := HSlider.new()
-		# Lets the master-toggle handler below (which dims ALL per-sound
-		# sliders at once) check each slider's own row toggle instead of
-		# blindly re-enabling it — see that handler's comment.
 		slider.set_meta("row_toggle", toggle)
 		slider.min_value = 0.0; slider.max_value = 1.0
 		slider.step = 0.01;     slider.value = volume
-		slider.custom_minimum_size   = Vector2(0, int(_p(0.014)))
+		# Full generous 24px+ touch/mouse hit target so dragging inside ScrollContainer ALWAYS works!
+		slider.custom_minimum_size   = Vector2(0, int(_p(0.048)))
 		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		slider.editable = enabled and not _muted
-		slider.modulate.a = 1.0 if (enabled and not _muted) else 0.4
+		slider.scrollable            = false
+		slider.mouse_filter          = Control.MOUSE_FILTER_STOP
+		slider.editable              = not _muted
+		slider.modulate.a            = 1.0 if (enabled and not _muted) else 0.45
 		UITheme.apply_slider(slider)
-		slider.value_changed.connect(on_volume)
-		# slider değişince icon güncelle (volume-1/2/x)
 		slider.value_changed.connect(func(val: float):
+			if not _muted and not toggle.button_pressed and val > 0.01:
+				toggle.button_pressed = true
+			on_volume.call(val)
+			if is_instance_valid(pct_lbl):
+				pct_lbl.text = ("%d%%" % int(round(val * 100.0))) if (toggle.button_pressed and not _muted) else "OFF"
 			if is_instance_valid(row_ic):
-				var np : String = _row_icon_path.call(toggle.button_pressed, val)
+				var np : String = _row_icon_path.call(toggle.button_pressed and not _muted, val)
 				if ResourceLoader.exists(np):
 					row_ic.texture  = load(np)
 					row_ic.modulate = ICON_ORANGE
 		)
-		# per-toggle: icon güncelle + dim. Named (not an inline lambda passed
-		# straight to .connect) so the master-toggle handler below can also
-		# call it directly — see that handler's comment for why.
+		if preview_sfx != "":
+			slider.drag_ended.connect(func(changed: bool):
+				if changed and not _muted and toggle.button_pressed:
+					play_sfx(preview_sfx)
+			)
 		var _refresh_row_visual := func(p: bool):
 			var active := p and not _muted
-			slider.editable   = active
-			slider.modulate.a = 1.0 if active else 0.4
+			slider.editable   = not _muted
+			slider.modulate.a = 1.0 if active else 0.45
+			if is_instance_valid(pct_lbl):
+				pct_lbl.text = ("%d%%" % int(round(slider.value * 100.0))) if active else "OFF"
 			if is_instance_valid(row_ic):
-				var np : String = _row_icon_path.call(p, slider.value)
+				var np : String = _row_icon_path.call(active, slider.value)
 				if ResourceLoader.exists(np):
 					row_ic.texture  = load(np)
 					row_ic.modulate = ICON_ORANGE
@@ -5066,52 +4902,33 @@ func _build_settings_popup() -> void:
 			_apply_audio_settings()
 			_save_settings(),
 		"icon_music",
-		func(): return _bgm_enabled
+		func(): return _bgm_enabled,
+		""
 	) as HSlider)
 
 	# ── Effects başlığı ──
 	var fx_sep := HSeparator.new()
 	snd_vbox.add_child(fx_sep)
 	var fx_hdr := Label.new()
-	fx_hdr.text = "Effects"
+	fx_hdr.text = "Sound Effects"
 	UITheme.apply_label(fx_hdr, S_MID, int(_p(0.026)))
 	snd_vbox.add_child(fx_hdr)
 
-	_per_sliders.append(_make_sound_row.call("Jump", _jump_enabled, _jump_volume,
+	_per_sliders.append(_make_sound_row.call("Gameplay & Enemies", _jump_enabled, _jump_volume,
 		func(p: bool): _jump_enabled = p; _apply_audio_settings(); _save_settings(),
 		func(v: float): _jump_volume = v; _apply_audio_settings(); _save_settings(),
 		"icon_sound_on",
-		func(): return _jump_enabled
+		func(): return _jump_enabled,
+		"jump"
 	) as HSlider)
-	_per_sliders.append(_make_sound_row.call("Damage", _damage_enabled, _damage_volume,
+	_per_sliders.append(_make_sound_row.call("Damage & Alerts", _damage_enabled, _damage_volume,
 		func(p: bool): _damage_enabled = p; _apply_audio_settings(); _save_settings(),
 		func(v: float): _damage_volume = v; _apply_audio_settings(); _save_settings(),
 		"icon_sound_on",
-		func(): return _damage_enabled
+		func(): return _damage_enabled,
+		"damage"
 	) as HSlider)
 
-	# Master toggle — per-sound toggles/sliders follow it, not just dim.
-	#
-	# UX: master Sound is the common on/off for every channel underneath it
-	# (Music/Jump/Damage) — turning it off should make that obvious at a
-	# glance, not leave the sub-toggles sitting there still reading "ON"
-	# while sound is actually silent (confusing: "why does this still say
-	# on if nothing's playing?"). So turning master OFF now visually flips
-	# every per-sound toggle to OFF too and locks them (can't be tapped
-	# while master is off — there's nothing for an individual toggle to
-	# control when the whole channel is silenced anyway). Turning master
-	# back ON restores each toggle to whatever the player actually had it
-	# set to before (read straight from the live _bgm_enabled/_jump_enabled/
-	# _damage_enabled vars via each row's "get_enabled" meta — these vars
-	# are never touched by this handler, only the toggle's visual/pressed
-	# state is, so nothing here can accidentally overwrite a real
-	# preference) and unlocks them again.
-	#
-	# set_pressed_no_signal is used throughout so flipping these
-	# programmatically never re-fires on_toggle (which would otherwise
-	# overwrite _bgm_enabled/etc with a false value we don't actually mean)
-	# — the visual refresh (icon/slider dim) is instead done by calling
-	# each row's stashed "refresh_row_visual" closure directly.
 	_sound_toggle.toggled.connect(func(p: bool):
 		for s : HSlider in _per_sliders:
 			if not is_instance_valid(s):
@@ -5123,13 +4940,9 @@ func _build_settings_popup() -> void:
 				continue
 			var shown_state : bool
 			if p:
-				# Master back on — restore each toggle to its real saved state.
 				shown_state = get_enabled.call() if (get_enabled is Callable) else true
 				row_toggle.disabled = false
 			else:
-				# Master off — show every row as off and lock it. The real
-				# _bgm_enabled/_jump_enabled/_damage_enabled vars are left
-				# alone, only this toggle's displayed state changes.
 				shown_state = false
 				row_toggle.disabled = true
 			row_toggle.set_pressed_no_signal(shown_state)
@@ -5512,6 +5325,47 @@ func _build_settings_popup() -> void:
 		_save_settings()
 	bg_left_btn.pressed.connect(func(): _change_bg.call(-1))
 	bg_right_btn.pressed.connect(func(): _change_bg.call(1))
+
+	# ── New Year Theme toggle ──────────────────────
+	var ny_pc := PanelContainer.new()
+	ny_pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ny_pc.add_theme_stylebox_override("panel", _card_st.call())
+	vbox.add_child(ny_pc)
+
+	var ny_mc := _make_margin_container(pad)
+	ny_mc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ny_pc.add_child(ny_mc)
+
+	var ny_vb := VBoxContainer.new()
+	ny_vb.add_theme_constant_override("separation", int(_p(0.008)))
+	ny_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ny_mc.add_child(ny_vb)
+
+	var ny_row := HBoxContainer.new()
+	ny_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ny_vb.add_child(ny_row)
+
+	var ny_lbl := Label.new()
+	ny_lbl.text = "New Year 2027 Theme"
+	ny_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UITheme.apply_label(ny_lbl, S_BROWN, fs)
+	ny_row.add_child(ny_lbl)
+
+	var ny_toggle := CheckButton.new()
+	ny_toggle.button_pressed = _ny_theme_enabled
+	UITheme.apply_toggle_button(ny_toggle, int(_p(0.052)))
+	ny_toggle.toggled.connect(func(on: bool):
+		_ny_theme_enabled = on
+		_apply_new_year_theme()
+		_save_settings()
+	)
+	ny_row.add_child(ny_toggle)
+
+	var ny_desc := Label.new()
+	ny_desc.text = "Cozy winter backdrop, snow platforms, snowfall & Santa hat"
+	ny_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	UITheme.apply_label(ny_desc, S_MID, int(_p(0.022)))
+	ny_vb.add_child(ny_desc)
 
 	# ── Nimiq Account ──────────────────────────────
 	var acc_pc := PanelContainer.new()
@@ -6282,10 +6136,11 @@ func _build_onboarding_overlay() -> void:
 	# to the game's own bundled Lucide icon PNGs (UITheme.lucide_icon) — the
 	# same icon system Toast.gd and the settings panel already rely on for
 	# this exact reason, guaranteed to render identically on every platform.
+	var _ob_row3 := "Daily & weekly leaderboards pay real NIM to the top climbers." if _is_nimiq_mode() else "Earn Coins to unlock Heroes, Gear & Chests — top the leaderboards!"
 	var rows := [
 		["gamepad-2",  "Swipe left/right to move — your bunny jumps automatically on landing."],
 		["trending-up","Climb as high as you can. Falling off the bottom ends the run."],
-		["trophy",     "Daily & weekly leaderboards pay real NIM to the top climbers."],
+		["trophy",     _ob_row3],
 		["target",     "Quests, Leaderboard, and Stats are all in the bar at the bottom — tap around!"],
 		["rotate-ccw", "You can set your controls to Tap or Gyro (tilt) anytime in Settings."],
 	]
@@ -6587,15 +6442,14 @@ func _dismiss_space_update() -> void:
 # kart yine çıkar. Kalıcılaştırmak istersen tek satır: SHOP_POPUP_EVERY_LAUNCH'ı
 # false yap (aşağıdaki nj_shop_popup_seen kapısı zaten hazır).
 func _maybe_show_shop_popup() -> void:
+	if not _is_nimiq_mode():
+		return
 	if _shop_popup_shown:
 		return   # bu oturumda zaten kuruldu (resize rebuild'i ikinci kez açmasın)
 	if is_instance_valid(_shop_overlay):
 		return   # zaten ekranda
 	# Intro kartları tek seferlik, bu kart değil — onlar bitsin, sonra biz.
 	if is_instance_valid(_onboarding_overlay) or is_instance_valid(_spaceupdate_overlay):
-		return
-	# Bir VS/deeplink paneli açıldıysa üstüne kapatıcı bir promosyon binmesin.
-	if is_instance_valid(_vs_panel):
 		return
 	if not SHOP_POPUP_EVERY_LAUNCH:
 		if OS.has_feature("web"):
@@ -6609,17 +6463,9 @@ func _maybe_show_shop_popup() -> void:
 ## Kapanan bir kartın ARDINDAN NimShop kartını açar. Küçük bir gecikme var:
 ## önceki kart kendi fade-out tween'ini bitirsin diye (yoksa iki dim katmanı
 ## aynı anda ekranda olur ve kısa bir "çift karartma" titremesi görünür).
-func _queue_shop_popup(delay: float = 0.22) -> void:
-	# SceneTreeTimer yerine node'a bağlı bir tween: "Play Again" sahneyi bu
-	# gecikme penceresinde yeniden yüklerse tween node'la birlikte ölür ve
-	# callback ölü bir instance'a düşmez (SceneTreeTimer öyle bir durumda
-	# "previously freed instance" hatası basardı).
-	var tw := create_tween()
-	if tw == null:
-		_maybe_show_shop_popup()   # tween kurulamazsa hiç değilse hemen dene
-		return
-	tw.tween_interval(delay)
-	tw.tween_callback(_maybe_show_shop_popup)
+func _queue_shop_popup(_delay: float = 0.22) -> void:
+	# Shop removed — no-op.
+	return
 
 
 func _build_shop_popup() -> void:
@@ -6877,6 +6723,7 @@ func _dismiss_shop_popup() -> void:
 
 
 func _close_settings() -> void:
+	play_sfx("ui_close")
 	_close_nick_overlay()
 	if _settings_popup:
 		# LOCK FIX: the popup used to only lose its full-screen, click-blocking
@@ -6915,33 +6762,13 @@ func _close_settings() -> void:
 
 func _on_sound_toggled(pressed: bool) -> void:
 	_muted = not pressed
-	if _volume_slider:
-		_volume_slider.editable = not _muted
 	_apply_audio_settings()
-	# BUG FIX: master mute toggle never called _save_settings() — every other
-	# audio control here (volume slider, per-sound toggles/sliders) saves on
-	# change, but this one only updated the in-memory _muted var. Result: mute
-	# the game, close/reopen (or just a page reload), and _load_settings()
-	# reads the OLD (never-written) value — defaults back to unmuted and sound
-	# plays again. This is the "off ayarladım, aç kapa yaptım yine ses çalıyor"
-	# symptom.
 	_save_settings()
 	if OS.has_feature("web"):
 		if _muted:
 			JavaScriptBridge.eval("if(window._gdSound) window._gdSound('bgm_stop');", true)
 			_bgm_started = false
 		elif _bgm_enabled:
-			# BUG FIX: this used to only resend 'bgm_play' if _bgm_started was
-			# ALREADY true — but _start_bgm_if_needed() (see its own doc
-			# comment) now refuses to ever set _bgm_started=true while _muted
-			# is true. So a player who started muted (sound already off on
-			# page load, e.g. from a saved setting) and then unmutes mid-
-			# session would hit neither branch here: not muted anymore, but
-			# _bgm_started still false — music would just never start.
-			# Resetting _bgm_started and going through _start_bgm_if_needed()
-			# (now that _muted is already false above) reuses the exact same
-			# single code path that starts BGM everywhere else instead of
-			# duplicating its logic here.
 			_bgm_started = false
 			_start_bgm_if_needed()
 
@@ -6949,10 +6776,6 @@ func _on_sound_toggled(pressed: bool) -> void:
 func _on_volume_changed(val: float) -> void:
 	_volume = val
 	_apply_audio_settings()
-	# BUG FIX: this never saved — see the "volume" field comment in
-	# _save_settings_flush()/_load_settings(). Without this, even a fixed
-	# save/load round-trip wouldn't matter — the value never made it to
-	# localStorage in the first place.
 	_save_settings()
 
 
@@ -6960,38 +6783,28 @@ func _on_volume_changed(val: float) -> void:
 #  AUDIO SYSTEM
 # ─────────────────────────────────────────────────────
 func _setup_audio() -> void:
-	# Tüm ses JS tarafında (index.html _gdSound / _gdSetBus).
-	# Godot AudioStreamPlayer web'de res:// WAV yükleyemiyor.
 	_apply_audio_settings()
 
 
 func _apply_audio_settings() -> void:
 	if not OS.has_feature("web"): return
 	var master_vol := _volume if not _muted else 0.0
-	# BUG FIX: Master used to be set LAST here. _effVol() (JS side) factors in
-	# _busMute.Master when computing each channel's effective volume, so
-	# setting BGM/Jump/Damage BEFORE Master meant each of those three calls
-	# computed its volume using the OLD (not-yet-updated) Master mute state —
-	# e.g. muting: BGM/Jump/Damage's _gdSetBus calls still saw Master=unmuted
-	# and so applied a full, audible volume; only the LAST call actually
-	# flipped Master's flag, by which point nothing re-applied it back to the
-	# three channels already set (a related bug in _gdSetBus's per-sound
-	# refresh loop is fixed separately — this fixes the ordering that fed it
-	# wrong data in the first place). Setting Master FIRST means every
-	# subsequent per-channel call already sees the correct, final Master
-	# mute/volume state.
+	var ui_vol := maxf(_jump_volume, _damage_volume)
+	var ui_muted := _muted or (not _jump_enabled and not _damage_enabled)
 	JavaScriptBridge.eval("""
 		if (window._gdSetBus) {
 			window._gdSetBus('Master',     %f, %s);
 			window._gdSetBus('BGM',        %f, %s);
 			window._gdSetBus('SFX_Jump',   %f, %s);
 			window._gdSetBus('SFX_Damage', %f, %s);
+			window._gdSetBus('SFX_UI',     %f, %s);
 		}
 	""" % [
 		master_vol,     str(_muted).to_lower(),
 		_bgm_volume,    str(not _bgm_enabled).to_lower(),
 		_jump_volume,   str(not _jump_enabled).to_lower(),
 		_damage_volume, str(not _damage_enabled).to_lower(),
+		ui_vol,         str(ui_muted).to_lower(),
 	], true)
 
 
@@ -7057,27 +6870,30 @@ func _start_bgm_if_needed() -> void:
 	print("[AUDIO] bgm_play sent to JS")
 
 
+func play_sfx(sfx_name: String) -> void:
+	if _muted:
+		return
+	if OS.has_feature("web") and _js_window != null:
+		_js_window._gdPlaySfx(sfx_name)
+
+
 func play_jump_sound() -> void:
 	if not _audio_unlocked: return
 	if not _jump_enabled or _muted: return
-	if OS.has_feature("web"):
-		JavaScriptBridge.eval("if(window._gdSound) window._gdSound('jump_play');", true)
+	if OS.has_feature("web") and _js_window != null:
+		_js_window._gdSound("jump_play")
 
 
 func play_damage_sound() -> void:
 	if not _audio_unlocked: return
 	if not _damage_enabled or _muted: return
-	if OS.has_feature("web"):
-		JavaScriptBridge.eval("if(window._gdSound) window._gdSound('damage_play');", true)
+	if OS.has_feature("web") and _js_window != null:
+		_js_window._gdSound("damage_play")
 
 
-func _change_char_settings(dir: int) -> void:
-	_char_index = (_char_index + dir + CHAR_NAMES.size()) % CHAR_NAMES.size()
-	if _settings_char_lbl: _settings_char_lbl.text = "%s\n%s" % [CHAR_NAMES[_char_index], CHAR_DESCS[_char_index]]
-	if _char_lbl:          _char_lbl.text = CHAR_NAMES[_char_index]
-	if is_instance_valid(_player) and _player.has_method("set_char"):
-		_player.call("set_char", _char_index)
-	_save_settings()
+func _change_char_settings(_dir: int) -> void:
+	# Heroes unlock via Chests and are selected in Inventory (server-authoritative)
+	_open_customize_panel("chars")
 
 
 # ─────────────────────────────────────────────────────
@@ -7136,14 +6952,15 @@ func _start_local_godot_game() -> void:
 
 func _on_play_pressed() -> void:
 	_start_bgm_if_needed()  # ilk etkileşim → BGM başlat
+	play_sfx("ui_click")
 	if _started: return
 
 	# Godot editor/desktop test mode has no Nimiq wallet or browser auth.
 	# Do not arm the web auth wait here; otherwise Play stays stuck at
 	# "already waiting on auth" and the native Godot build never reaches the
 	# game. Web exports keep the normal signed/guest flow below unchanged.
-	if not OS.has_feature("web"):
-		print("[MAIN] local Godot run — bypassing web auth and starting guest game")
+	if _auth_token == "" and (not OS.has_feature("web") or not bool(JavaScriptBridge.eval("window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : false", true))):
+		print("[MAIN] standalone/guest run — starting game directly")
 		_start_local_godot_game()
 		return
 
@@ -7389,14 +7206,6 @@ func _ensure_wallet_then_sign() -> void:
 		_nimiq_bridge._do_sign_auth()
 
 
-# ── VS ─────────────────────────────────────────────────────────────────────────
-# The legacy real-time WebSocket VS system (VSManager autoload + this popup
-# flow) has been removed entirely — it was never reachable from the shipped
-# menu anyway. VS is now exclusively the VSRoom system (VSPanel.gd,
-# _build_vs_panel/_open_vs_panel elsewhere in this file), which also carries
-# a live spectator relay for watching a match in progress.
-
-
 ## Polls /backend/developer-mode periodically for update_active. Doesn't
 ## block anything by itself — _do_start_game() checks the cached flag.
 func _start_status_poll() -> void:
@@ -7432,6 +7241,10 @@ func _check_server_status() -> void:
 		var msg := str(d.get("update_message", ""))
 		if msg != "":
 			_update_message = msg
+		if d.has("boss_kill_reward_nim"):
+			_boss_kill_reward_nim = maxf(0.0, float(d.get("boss_kill_reward_nim", 5.0)))
+			if is_instance_valid(_gm) and _gm.has_method("set_boss_kill_reward_nim"):
+				_gm.call("set_boss_kill_reward_nim", _boss_kill_reward_nim)
 	)
 	http.request(ApiConfig.sign_url(BACKEND_URL + "/backend/developer-mode"))
 
@@ -7452,6 +7265,11 @@ func _do_start_game(forced_seed: int = 0) -> void:
 		# here so a blocked press doesn't permanently brick the button.
 		_started = false
 		return
+
+	# Pause lobby idle tweens so hidden UI stops dirtying canvas during gameplay
+	for t in [_title_tw, _play_tw, _sel_tw, _torch_tween]:
+		if is_instance_valid(t):
+			t.pause()
 
 	var tw := create_tween()
 	if tw:
@@ -7502,13 +7320,6 @@ func _do_start_game(forced_seed: int = 0) -> void:
 			# it already had before you went to watch a replay, same as the
 			# normal "lobby is already a live session, Play just activates
 			# it" flow always works, no reload/flash.
-			# CRITICAL (VS seed bug): a forced_seed means this is a VS round that
-			# MUST run the room's exact fixed seed — both players play the same
-			# one. The "activate the already-running lobby session" shortcut below
-			# reuses whatever RANDOM seed the lobby session was created with,
-			# ignoring forced_seed entirely — which made VS rounds play a random
-			# level and fail server-side with vs_room_seed_mismatch. So when a
-			# forced_seed is present, ALWAYS start a fresh session with it.
 			if forced_seed == 0 and platforms_ready and is_recording and _player and _player.has_method("activate"):
 				# BELT-AND-SUSPENDERS ("stop replaye basmadan çıkıyor... o
 				# reset play butonuna basıncada olmalı"): stop_replay() now
@@ -7571,13 +7382,9 @@ func _do_vibrate(ms: int) -> void:
 		Input.vibrate_handheld(ms)
 
 
-func _change_char(dir: int) -> void:
-	_char_index = (_char_index + dir + CHAR_NAMES.size()) % CHAR_NAMES.size()
-	if _char_lbl:          _char_lbl.text = CHAR_NAMES[_char_index]
-	if _settings_char_lbl: _settings_char_lbl.text = "%s\n%s" % [CHAR_NAMES[_char_index], CHAR_DESCS[_char_index]]
-	if is_instance_valid(_player) and _player.has_method("set_char"):
-		_player.call("set_char", _char_index)
-	_save_settings()
+func _change_char(_dir: int) -> void:
+	# Free left/right character cycling removed — unlock & equip in Inventory!
+	_open_customize_panel("chars")
 
 
 func _on_lives_changed(lives: int) -> void:
@@ -7604,60 +7411,44 @@ func _on_lives_changed(lives: int) -> void:
 # ─────────────────────────────────────────────────────
 func show_game_over(p_score: int, p_best: int, p_stats: Dictionary = {}) -> void:
 	print("[GAME_OVER] show_game_over called score=%d best=%d" % [p_score, p_best])
-	# Death vibration — longer pulse
+	_focus_paused_run = false
+	play_sfx("gameover")
 	_do_vibrate(400)
+	_update_go_chest_cta(0)
 
 	if is_instance_valid(_score_display):
 		_score_display.show_number(p_score)
 	if is_instance_valid(_final_display):
 		_final_display.show_number(p_score)
-	if is_instance_valid(_claim_lbl):
-		_claim_lbl.text = "Waiting for server score..."
-		_claim_lbl.add_theme_color_override("font_color", UITheme.COL_TEXT_DARK)
-	if is_instance_valid(_srv_score_display):
-		_srv_score_display.visible = false
-	if is_instance_valid(_claim_btn):
-		_claim_btn.visible = false
-	if is_instance_valid(_claim_status):
-		_claim_status.text = ""
 	# Stats grid doldur
+	var _coin : int = int(p_stats.get("coins", 0))
+	_last_go_coins = _coin
+	if is_instance_valid(_go_coins_cap_lbl):
+		_go_coins_cap_lbl.text = "NIM" if _is_nimiq_mode() else "COINS"
 	if is_instance_valid(_go_panel) and _go_panel.has_meta("stat_vals"):
 		var sv : Array = _go_panel.get_meta("stat_vals")
-		var _plat : int = p_stats.get("platforms", 0)
-		var _kill : int = p_stats.get("kills",     0)
-		var _coin : int = p_stats.get("coins",     0)
+		var _plat : int = int(p_stats.get("platforms", 0))
+		var _kill : int = int(p_stats.get("kills",     0))
 		if sv.size() >= 3:
 			(sv[0] as Label).text = str(_plat)
 			(sv[1] as Label).text = str(_kill)
 			(sv[2] as Label).text = str(_coin)
 	if is_instance_valid(_go_stats_lbl):
 		_go_stats_lbl.text = ""
-	# After a VS match the primary button returns to that challenge's result
-	# screen rather than restarting a run (you can't replay a wagered VS round),
-	# so relabel it. Normal runs keep "PLAY AGAIN".
-	# Capture the VS room id NOW (still valid) so "View Result" has it even after
-	# the post-game LOCAL session clears _gm.vs_room_id.
-	_last_go_vs_room_id = str(_gm.get("vs_room_id")) if _gm != null and _gm.get("vs_room_id") != null else ""
 	if is_instance_valid(_go_panel) and _go_panel.has_meta("restart_btn"):
-		# NOTE: restart_btn.text is intentionally left empty (see button build
-		# site) — the visible label is a separate child Label (meta
-		# "label_node") drawn over the button, so relabeling must go through
-		# that Label, not Button.text (setting Button.text here used to draw
-		# a second, overlapping copy of the text on top of our custom label).
 		var _rb : Button = _go_panel.get_meta("restart_btn") as Button
+		_rb.disabled = false
 		var _rb_label : Label = _rb.get_meta("label_node") as Label if _rb.has_meta("label_node") else null
-		var _rb_is_vs : bool = _last_go_vs_room_id != ""
-		var _rb_text : String = "VIEW RESULT" if _rb_is_vs else "PLAY AGAIN"
 		if is_instance_valid(_rb_label):
-			_rb_label.text = _rb_text
+			_rb_label.text = "PLAY AGAIN"
 		else:
-			_rb.text = _rb_text
-		# The restart/refresh icon only makes sense for "PLAY AGAIN" (start a
-		# new run) — "VIEW RESULT" isn't a restart action, so hide it there.
+			_rb.text = "PLAY AGAIN"
 		if _rb.has_meta("icon_node"):
 			var _rb_icon : TextureRect = _rb.get_meta("icon_node") as TextureRect
 			if is_instance_valid(_rb_icon):
-				_rb_icon.visible = not _rb_is_vs
+				_rb_icon.visible = true
+	if _ny_theme_enabled and is_instance_valid(_ny_snow) and _ny_snow.has_method("trigger_celebration"):
+		_ny_snow.call("trigger_celebration")
 	_show_go_panel()
 
 func update_score_display(p_score: int) -> void:
@@ -7675,17 +7466,9 @@ func update_final_display(p_score: int) -> void:
 		_score_display.show_number(p_score)
 
 func show_seed(p_seed: int) -> void:
-	# Show seed info if needed (silent for now)
 	print("[MAIN] game seed: %d" % p_seed)
 
-func _submit_session_from_gm() -> void:
-	# GameManager handles the submit itself (_submit_session),
-	# calls _on_session_submitted via callback when backend responds.
-	# This function is a placeholder for resetting claim UI.
-	pass
-
 func _on_quests_updated() -> void:
-	# Quest panelini yenile
 	if is_instance_valid(_quest_panel) and _quest_panel.has_method("refresh"):
 		_quest_panel.call("refresh")
 
@@ -7694,9 +7477,6 @@ func _hide_go_panel() -> void:
 	var cont = _go_panel.get_meta("container") if _go_panel.has_meta("container") else null
 	var dim  = _go_panel.get_meta("dim")       if _go_panel.has_meta("dim")       else null
 	var gp   := _go_panel
-	# Mirror of _show_go_panel's open animation — fades+shrinks out instead
-	# of vanishing instantly, then hides all three pieces (panel/dim/container)
-	# together once the tween finishes.
 	var tw := create_tween()
 	if tw:
 		tw.set_parallel(true)
@@ -7733,12 +7513,6 @@ func _show_go_panel() -> void:
 
 	# Opening animation
 	if is_instance_valid(_go_panel):
-		# BUG FIX ("pops in from the top-left corner") — _go_panel auto-sizes
-		# to its content (SIZE_SHRINK_CENTER inside a full-rect container), so
-		# by the time a game actually ends its size has already settled from
-		# being laid out on a previous run — reading it here to center the
-		# scale pivot is reliable. See VSPanel.gd's show_panel() doc comment
-		# for the full explanation of why this was growing from the corner.
 		_go_panel.pivot_offset = _go_panel.size * 0.5
 		_go_panel.modulate.a = 0.0
 		_go_panel.scale      = Vector2(0.88, 0.88)
@@ -7749,70 +7523,7 @@ func _show_go_panel() -> void:
 			tw.tween_property(_go_panel, "scale",      Vector2.ONE,  0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
-# ─────────────────────────────────────────────────────
-#  SERVER SCORE + CLAIM
-# ─────────────────────────────────────────────────────
-func _on_session_submitted(sid: String, srv_score: int, flagged: bool) -> void:
-	_session_id    = sid
-	_claim_flagged = flagged
-	_claim_done    = false
-
-	if flagged:
-		_claim_lbl.text = "Score could not be verified. Cheat detected."
-		_claim_lbl.add_theme_color_override("font_color", UITheme.COL_RED)
-		_srv_score_display.visible = false
-		_claim_btn.visible = false
-	else:
-		_claim_lbl.text = "Server score:"
-		_claim_lbl.add_theme_color_override("font_color", UITheme.COL_GREEN)
-		_srv_score_display.show_number(srv_score)
-		_srv_score_display.visible = true
-		_claim_btn.visible = true
-		_claim_status.text = ""
-
-
-func _do_claim() -> void:
-	if _claim_done or _session_id == "": return
-	_claim_btn.disabled = true
-	_claim_status.text  = "Claiming..."
-
-	var req := HTTPRequest.new()
-	add_child(req)
-	var url := BACKEND_URL + "/api/sessions/%s/claim" % _session_id
-	# BUG FIX: "Lambda capture at index 0 was freed" — Main.gd (self) can be
-	# freed mid-flight (scene reload / panel rebuild on resize) before the
-	# response lands, and this callback touches several self members below.
-	var _alive : WeakRef = weakref(self)
-	req.request_completed.connect(func(result: int, code: int, _h: PackedStringArray, body: PackedByteArray):
-		if not is_instance_valid(req): return
-		if _alive.get_ref() == null: return
-		if result == HTTPRequest.RESULT_SUCCESS and code == 200:
-			var body_str := body.get_string_from_utf8()
-			var j := JSON.new()
-			var err := j.parse(body_str)
-			if err != OK:
-				push_warning("[ClaimResponse] failed to parse (line %d: %s) — raw(first 120)=%s" % [j.get_error_line(), j.get_error_message(), body_str.left(120)])
-				_claim_status.text  = "Claim failed"
-				_claim_btn.disabled = false
-				return
-			var parsed : Variant = j.get_data()
-			if parsed and parsed.has("claim_token"):
-				_claim_done        = true
-				_claim_btn.visible = false
-				_claim_status.text = "Token: " + str(parsed["claim_token"])
-				_claim_status.add_theme_color_override("font_color", UITheme.COL_GOLD)
-			else:
-				_claim_status.text  = "Claim failed"
-				_claim_btn.disabled = false
-		elif code == 409:
-			_claim_status.text = "Already claimed"; _claim_btn.visible = false
-		elif code == 403:
-			_claim_status.text = "Rejected: cheat"; _claim_btn.visible = false
-		else:
-			_claim_status.text  = "Connection error"; _claim_btn.disabled = false
-			Toast.network_error("claim code=%d" % code)
-	)
-	req.request(url, PackedStringArray(["Content-Type: application/json"]), HTTPClient.METHOD_POST, "{}")
+# Revive & 2x Coins ad handlers removed per user request.
 
 
 # ─────────────────────────────────────────────────────
@@ -7990,64 +7701,45 @@ func _build_avatar_card() -> void:
 #  REPLAY SYSTEM
 # ─────────────────────────────────────────────────────
 func _on_replay_pressed() -> void:
+	play_sfx("ui_click")
+	if _gm and _gm.has_method("finalize_deferred_submit"):
+		_gm.call("finalize_deferred_submit")
 	if not _gm or not _gm.has_method("has_replay") or not _gm.call("has_replay"):
 		return
 	var log_data : PackedByteArray = _gm.call("get_replay_log")
 	var seed_val : int = int(_gm.get("game_seed"))
 	var char_idx : int = int(_gm.get("_replay_char"))
-	# gyro-only movement ramp — see Player.gd's set_gyro_control_active doc
-	# comment. GameManager already populated this at recording-end time
-	# (mirrors how _replay_char is read one line above).
 	var gyro_active_val : bool = bool(_gm.get("_replay_gyro_active"))
 	var player_seed_val : int = int(_gm.get("_replay_player_seed"))
 	var own_name := _player_nickname if _player_nickname != "" else "You"
-	await _start_replay(seed_val, log_data, char_idx, "game_over", player_seed_val, own_name, nimiq_address, gyro_active_val)
+	await _start_replay(seed_val, log_data, char_idx, "game_over", player_seed_val, own_name, nimiq_address, gyro_active_val, _equipped_cosmetics)
 
 
-func _on_leaderboard_replay_requested(seed: int, replay_log: PackedByteArray, char_idx: int, nickname: String, player_seed: int = 0, address: String = "", gyro_active: bool = false) -> void:
-	# _block_lb_replay guards against stale HTTP callbacks firing after PLAY is pressed.
-	# But if the user is in the lobby viewing the leaderboard and presses a replay button,
-	# _block_lb_replay may still be true from a previous game session. Reset it here so
-	# a deliberate replay button press is never silently swallowed.
+func _on_leaderboard_replay_requested(seed: int, replay_log: PackedByteArray, char_idx: int, nickname: String, player_seed: int = 0, address: String = "", gyro_active: bool = false, cosmetics: Dictionary = {}) -> void:
 	if _started: return   # game is actively running — ignore
 	_block_lb_replay = false
-	# NOTE: visibility guard removed — LeaderboardPanel now emits replay_requested
-	# before calling hide_panel() (deferred), so the panel is still visible here.
-	await _start_replay(seed, replay_log, char_idx, "leaderboard", player_seed, nickname, address, gyro_active)
+	await _start_replay(seed, replay_log, char_idx, "leaderboard", player_seed, nickname, address, gyro_active, cosmetics)
 
 
-## watch_name/watch_address identify whose run is being watched (leaderboard
-## entry, VS opponent, etc.) — user request: show a small avatar+name badge
-## top-right while watching someone ELSE's replay. Left "" for your own
-## replay (game_over/stats) so the badge stays hidden there.
 var _replay_watch_name    : String = ""
 var _replay_watch_address : String = ""
 
-func _start_replay(seed: int, replay_log: PackedByteArray, char_idx: int, source: String, player_seed: int = 0, watch_name: String = "", watch_address: String = "", gyro_active: bool = false) -> void:
+func _start_replay(seed: int, replay_log: PackedByteArray, char_idx: int, source: String, player_seed: int = 0, watch_name: String = "", watch_address: String = "", gyro_active: bool = false, cosmetics: Dictionary = {}) -> void:
 	if replay_log.is_empty(): return
 	_replay_watch_name    = watch_name
 	_replay_watch_address = watch_address
 	_replay_source = source
-	# Hide menus, show HUD
 	_enter_replay_ui_pre()
-	# Start GM — let it run a handful of frames so player initializes and
-	# first platform/character appear, then freeze for countdown.
 	if _gm.is_connected("replay_finished", _exit_replay_ui):
 		_gm.disconnect("replay_finished", _exit_replay_ui)
 	var nickname := "viewer" if source != "game_over" else ""
-	# Pause BEFORE starting so player stays at spawn position during countdown.
-	# Previously replay ran 3 frames before pausing — player had already jumped.
 	_gm.call("set_replay_paused", true)
-	_gm.call("start_replay_external", seed, replay_log, char_idx, nickname, player_seed, gyro_active)
+	_gm.call("start_replay_external", seed, replay_log, char_idx, nickname, player_seed, gyro_active, cosmetics)
 	_gm.call("set_replay_speed", 1.0)
-	# One frame so the scene renders the player at start position before countdown
 	await get_tree().process_frame
-	# 3-2-1 overlay (character visible behind it)
 	await _show_replay_countdown()
-	# Unpause and wire up finish signal + bar
 	_gm.call("set_replay_paused", false)
 	_gm.connect("replay_finished", _exit_replay_ui, CONNECT_ONE_SHOT)
-	# Build replay bar (ticks are now ready)
 	_build_replay_bar()
 
 
@@ -8066,7 +7758,6 @@ func _enter_replay_ui_pre() -> void:
 	if is_instance_valid(_leaderboard_panel): _leaderboard_panel.visible = false
 	if is_instance_valid(_quest_panel):       _quest_panel.visible       = false
 	if is_instance_valid(_stats_panel):       _stats_panel.visible       = false
-	if is_instance_valid(_vs_panel):          _vs_panel.visible          = false
 	if is_instance_valid(_settings_popup):    _settings_popup.visible    = false
 	if is_instance_valid(_ui_layer):          _ui_layer.visible          = false
 	if is_instance_valid(_hud):               _hud.visible               = true
@@ -8118,6 +7809,7 @@ func _show_replay_countdown() -> void:
 	img_rect.pivot_offset = img_rect.size * 0.5
 	for path in DIGIT_PATHS:
 		if not ResourceLoader.exists(path): continue
+		play_sfx("vs_tick")
 		img_rect.texture  = load(path)
 		img_rect.modulate = Color(1, 1, 1, 0.0)
 		img_rect.scale    = Vector2(1.4, 1.4)
@@ -8134,7 +7826,200 @@ func _show_replay_countdown() -> void:
 		tw2.tween_property(img_rect, "modulate:a", 0.0, 0.18)
 		await tw2.finished
 
+	play_sfx("vs_go")
 	cl.queue_free()
+
+
+## Animated 3-2-1-GO! return-to-game countdown (used after Revive Ad and app/tab return).
+## Keeps simulation cleanly paused while player sees Cocoa & platforms underneath.
+func _show_return_countdown(subtitle: String = "GET READY!", accent_color: Color = Color(0.18, 0.74, 0.36)) -> void:
+	if _return_countdown_active:
+		return
+	_return_countdown_active = true
+	const DIGIT_PATHS := [
+		"res://assets/hud/hud3.png",
+		"res://assets/hud/hud2.png",
+		"res://assets/hud/hud1.png",
+	]
+	const DIGIT_TEXTS := ["3", "2", "1"]
+
+	var cl := CanvasLayer.new()
+	cl.name  = "ReturnCountdownLayer"
+	cl.layer = 40
+	add_child(cl)
+
+	var root := Control.new()
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	cl.add_child(root)
+
+	# Light translucent scrim so player clearly sees Cocoa, shield & platforms underneath
+	var scrim := ColorRect.new()
+	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scrim.color = Color(0.05, 0.04, 0.03, 0.42)
+	scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(scrim)
+
+	# Centered stack: glowing badge ring + crisp subtitle banner underneath
+	var ring_sz := _ref * 0.44
+	var ring := Panel.new()
+	ring.anchor_left   = 0.5; ring.anchor_right  = 0.5
+	ring.anchor_top    = 0.46; ring.anchor_bottom = 0.46
+	ring.offset_left   = -ring_sz * 0.5
+	ring.offset_right  =  ring_sz * 0.5
+	ring.offset_top    = -ring_sz * 0.5
+	ring.offset_bottom =  ring_sz * 0.5
+	ring.mouse_filter  = Control.MOUSE_FILTER_IGNORE
+	var ring_st := StyleBoxFlat.new()
+	ring_st.bg_color     = Color(0.14, 0.10, 0.07, 0.78)
+	ring_st.border_color = accent_color
+	ring_st.set_border_width_all(maxi(4, int(_ref * 0.012)))
+	ring_st.set_corner_radius_all(int(ring_sz * 0.5))
+	ring_st.shadow_color = Color(accent_color.r, accent_color.g, accent_color.b, 0.45)
+	ring_st.shadow_size  = maxi(10, int(_ref * 0.028))
+	ring.add_theme_stylebox_override("panel", ring_st)
+	root.add_child(ring)
+	ring.pivot_offset = Vector2(ring_sz * 0.5, ring_sz * 0.5)
+
+	var digit_sz := _ref * 0.28
+	var img_rect := TextureRect.new()
+	img_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	img_rect.expand_mode  = TextureRect.EXPAND_IGNORE_SIZE
+	img_rect.anchor_left   = 0.5; img_rect.anchor_right  = 0.5
+	img_rect.anchor_top    = 0.5; img_rect.anchor_bottom = 0.5
+	img_rect.offset_left   = -digit_sz * 0.5
+	img_rect.offset_right  =  digit_sz * 0.5
+	img_rect.offset_top    = -digit_sz * 0.5
+	img_rect.offset_bottom =  digit_sz * 0.5
+	img_rect.mouse_filter  = Control.MOUSE_FILTER_IGNORE
+	ring.add_child(img_rect)
+	img_rect.pivot_offset = Vector2(digit_sz * 0.5, digit_sz * 0.5)
+
+	var fallback_lbl := Label.new()
+	fallback_lbl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	fallback_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fallback_lbl.vertical_alignment   = VERTICAL_ALIGNMENT_CENTER
+	fallback_lbl.add_theme_font_size_override("font_size", int(_ref * 0.17))
+	fallback_lbl.add_theme_color_override("font_color", Color(1.0, 0.96, 0.86))
+	fallback_lbl.add_theme_color_override("font_outline_color", Color(0.22, 0.13, 0.06, 0.95))
+	fallback_lbl.add_theme_constant_override("outline_size", maxi(5, int(_ref * 0.015)))
+	fallback_lbl.visible = false
+	fallback_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ring.add_child(fallback_lbl)
+	fallback_lbl.pivot_offset = Vector2(ring_sz * 0.5, ring_sz * 0.5)
+
+	# Subtitle card below the ring
+	var sub_card := PanelContainer.new()
+	sub_card.anchor_left   = 0.5; sub_card.anchor_right  = 0.5
+	sub_card.anchor_top    = 0.46; sub_card.anchor_bottom = 0.46
+	sub_card.offset_left   = -_ref * 0.36
+	sub_card.offset_right  =  _ref * 0.36
+	sub_card.offset_top    =  ring_sz * 0.5 + _ref * 0.045
+	sub_card.offset_bottom =  ring_sz * 0.5 + _ref * 0.145
+	sub_card.mouse_filter  = Control.MOUSE_FILTER_IGNORE
+	var sub_st := StyleBoxFlat.new()
+	sub_st.bg_color     = Color(0.96, 0.90, 0.80, 0.96)
+	sub_st.border_color = accent_color
+	sub_st.set_border_width_all(3)
+	sub_st.set_corner_radius_all(12)
+	sub_st.content_margin_left   = int(_ref * 0.03)
+	sub_st.content_margin_right  = int(_ref * 0.03)
+	sub_st.content_margin_top    = int(_ref * 0.012)
+	sub_st.content_margin_bottom = int(_ref * 0.012)
+	sub_card.add_theme_stylebox_override("panel", sub_st)
+	root.add_child(sub_card)
+
+	var sub_lbl := Label.new()
+	sub_lbl.text = subtitle
+	sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub_lbl.vertical_alignment   = VERTICAL_ALIGNMENT_CENTER
+	sub_lbl.add_theme_font_size_override("font_size", int(_ref * 0.042))
+	sub_lbl.add_theme_color_override("font_color", Color(0.24, 0.14, 0.06))
+	sub_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sub_card.add_child(sub_lbl)
+
+	# Step 3 -> 2 -> 1
+	for i in 3:
+		if not is_instance_valid(cl):
+			_return_countdown_active = false
+			return
+		play_sfx("vs_tick")
+		_do_vibrate(25)
+		var path : String = DIGIT_PATHS[i]
+		if ResourceLoader.exists(path):
+			img_rect.texture = load(path)
+			img_rect.visible = true
+			fallback_lbl.visible = false
+			img_rect.modulate = Color(1, 1, 1, 0.0)
+			img_rect.scale    = Vector2(1.55, 1.55)
+		else:
+			img_rect.visible = false
+			fallback_lbl.visible = true
+			fallback_lbl.text = DIGIT_TEXTS[i]
+			fallback_lbl.modulate = Color(1, 1, 1, 0.0)
+			fallback_lbl.scale    = Vector2(1.55, 1.55)
+
+		ring.scale = Vector2(0.86, 0.86)
+		var target_node : Control = img_rect if img_rect.visible else fallback_lbl
+		var tw := create_tween()
+		tw.set_parallel(true)
+		tw.tween_property(target_node, "modulate:a", 1.0, 0.16)
+		tw.tween_property(target_node, "scale", Vector2.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.tween_property(ring, "scale", Vector2.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		await tw.finished
+
+		await get_tree().create_timer(0.46).timeout
+		if not is_instance_valid(cl):
+			_return_countdown_active = false
+			return
+
+		var tw2 := create_tween()
+		tw2.tween_property(target_node, "modulate:a", 0.0, 0.12)
+		await tw2.finished
+
+	# Crisp GO! burst
+	if is_instance_valid(cl):
+		play_sfx("vs_go")
+		_do_vibrate(60)
+		img_rect.visible = false
+		fallback_lbl.visible = true
+		fallback_lbl.text = "GO!"
+		fallback_lbl.add_theme_color_override("font_color", Color(0.45, 0.98, 0.56))
+		fallback_lbl.modulate = Color(1, 1, 1, 0.0)
+		fallback_lbl.scale = Vector2(0.7, 0.7)
+		var tw_go := create_tween()
+		tw_go.set_parallel(true)
+		tw_go.tween_property(fallback_lbl, "modulate:a", 1.0, 0.10)
+		tw_go.tween_property(fallback_lbl, "scale", Vector2(1.16, 1.16), 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw_go.tween_property(ring, "scale", Vector2(1.12, 1.12), 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw_go.tween_property(scrim, "color:a", 0.0, 0.24)
+		await tw_go.finished
+		await get_tree().create_timer(0.14).timeout
+		if is_instance_valid(cl):
+			var tw_out := create_tween()
+			tw_out.set_parallel(true)
+			tw_out.tween_property(ring, "modulate:a", 0.0, 0.12)
+			tw_out.tween_property(sub_card, "modulate:a", 0.0, 0.12)
+			await tw_out.finished
+		if is_instance_valid(cl):
+			cl.queue_free()
+
+	_return_countdown_active = false
+
+
+func _resume_after_focus_return() -> void:
+	if not is_instance_valid(_gm):
+		return
+	var is_go := bool(_gm.get("_game_over"))
+	var is_rep := int(_gm.get("_replay_mode")) == 2
+	var go_vis := is_instance_valid(_go_panel) and _go_panel.visible
+	if not _started or is_go or is_rep or go_vis:
+		if _gm.has_method("set_gameplay_paused"):
+			_gm.call("set_gameplay_paused", false)
+		return
+	await _show_return_countdown("GET READY!", Color(0.95, 0.62, 0.14))
+	if is_instance_valid(_gm) and _gm.has_method("set_gameplay_paused"):
+		_gm.call("set_gameplay_paused", false)
 
 
 func _enter_replay_ui() -> void:
@@ -8253,16 +8138,6 @@ func _exit_replay_ui() -> void:
 			_restore_lobby_ui()
 			if is_instance_valid(_stats_panel):
 				_stats_panel.show_panel()
-		"vs":
-			# BUG FIX: "vs" was falling into the generic `_:` branch below, which
-			# only restores the plain lobby — so watching a VS match replay and
-			# returning dropped the player back at the lobby screen instead of
-			# back into the VS panel they watched it from. Every other replay
-			# source (leaderboard/stats) already reopens its own panel; VS is no
-			# different (show_panel() re-shows the room list too).
-			_restore_lobby_ui()
-			if is_instance_valid(_vs_panel):
-				_vs_panel.show_panel()
 		_:
 			_restore_lobby_ui()
 
@@ -9023,14 +8898,11 @@ void fragment() {
 	
 	spd_btn.pressed.connect(func():
 		if not is_instance_valid(spd_btn): return
-		
-		# Sınıf değişkeni güncelleniyor
+		play_sfx("ui_click")
 		_replay_speed_idx = (_replay_speed_idx + 1) % _spd_vals.size()
 		var spd : float = _spd_vals[_replay_speed_idx]
-		
 		if is_instance_valid(_gm): 
 			_gm.call("set_replay_speed", spd)
-			
 		spd_btn.text = _spd_lbls[_replay_speed_idx]
 		# BUG FIX: this used to swap to apply_play_button() (the big orange
 		# "Play" button style) whenever speed wasn't 1x, and back to
@@ -9327,7 +9199,6 @@ class _ArcBar extends Control:
 	var is_debuff: bool  = false
 	var radius   : float = 0.0
 
-	# t_cur setter — her değişimde redraw tetikle (yoksa _draw hiç çalışmaz)
 	var _t_cur   : float = 5.0
 	var t_cur    : float:
 		get: return _t_cur
@@ -9335,104 +9206,101 @@ class _ArcBar extends Control:
 			_t_cur = v
 			queue_redraw()
 
-	# Cached geometry — rebuilt only when size changes
-	var _geo_top         : Vector2
-	var _geo_right       : Vector2
-	var _geo_bot         : Vector2
-	var _geo_left        : Vector2
-	var _geo_cr          : float   = 0.0
-	var _geo_th          : float   = 0.0
-	var _geo_line_lens   : Array[float]   = []
-	var _geo_arc_lens    : Array[float]   = []
-	var _geo_arc_sweeps  : Array[float]   = []
-	var _geo_centers     : Array[Vector2] = []
-	var _geo_real_radii  : Array[float]   = []
-	var _geo_angles_from : Array[float]   = []
-	var _geo_total_len   : float   = 0.0
-	var _geo_corners     : Array[Vector2] = []
+	var _geo_th          : float = 2.6
+	var _geo_pts         : PackedVector2Array = PackedVector2Array()
+	var _geo_cum_len     : PackedFloat32Array = PackedFloat32Array()
+	var _geo_total_len   : float = 0.0
 	var _geo_size        : Vector2 = Vector2.ZERO
 
 	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		item_rect_changed.connect(_rebuild_geo)
 
 	func _rebuild_geo() -> void:
 		if size.x <= 0.0 or size.y <= 0.0: return
-		if size == _geo_size: return
+		if size == _geo_size and _geo_pts.size() > 0: return
 		_geo_size = size
 		var ref := minf(size.x, size.y)
-		_geo_th  = maxf(ref * 0.05, 0.5)
-		var cx  := size.x * 0.5; var cy := size.y * 0.5; var pad := 2.0
-		_geo_top   = Vector2(cx,           pad)
-		_geo_right = Vector2(size.x - pad, cy)
-		_geo_bot   = Vector2(cx,           size.y - pad)
-		_geo_left  = Vector2(pad,          cy)
-		_geo_cr    = size.x * 0.08
-		_geo_corners = [_geo_top, _geo_right, _geo_bot, _geo_left, _geo_top]
-		_geo_line_lens.clear(); _geo_arc_lens.clear(); _geo_arc_sweeps.clear()
-		_geo_centers.clear();   _geo_real_radii.clear(); _geo_angles_from.clear()
-		_geo_total_len = 0.0
+		_geo_th = clampf(ref * 0.055, 2.2, 3.6)
+		var pad := 1.5
+		var cx := size.x * 0.5
+		var cy := size.y * 0.5
+		var corners := [
+			Vector2(cx, pad),
+			Vector2(size.x - pad, cy),
+			Vector2(cx, size.y - pad),
+			Vector2(pad, cy),
+		]
+		var cr := ref * 0.145
+		var pts := PackedVector2Array()
 		for i in 4:
-			var a := _geo_corners[i]; var b := _geo_corners[i+1]; var c := _geo_corners[(i+2)%4]
-			var ab := (b-a).normalized(); var bc := (c-b).normalized()
-			var line_l := maxf(a.distance_to(b) - _geo_cr * 2.0, 0.0)
-			_geo_line_lens.append(line_l); _geo_total_len += line_l
-			var half_angle  := absf((-ab).angle_to(bc)) * 0.5
-			var real_radius := _geo_cr * tan(half_angle)
-			var center      := b + (-ab + bc).normalized() * (_geo_cr / cos(half_angle))
-			var angle_from  := (b - ab * _geo_cr - center).angle()
-			var angle_to    := (b + bc * _geo_cr - center).angle()
-			if angle_to < angle_from: angle_to += TAU
-			var sweep := angle_to - angle_from
-			var arc_l := real_radius * sweep
-			_geo_arc_lens.append(arc_l); _geo_arc_sweeps.append(sweep)
-			_geo_centers.append(center); _geo_real_radii.append(real_radius)
-			_geo_angles_from.append(angle_from)
-			_geo_total_len += arc_l
+			var a : Vector2 = corners[i]
+			var b : Vector2 = corners[(i + 1) % 4]
+			var c : Vector2 = corners[(i + 2) % 4]
+			var ab := (b - a).normalized()
+			var bc := (c - b).normalized()
+			var p_in := b - ab * cr
+			var half_angle := absf((-ab).angle_to(bc)) * 0.5
+			var real_radius := cr * tan(half_angle)
+			var bisector := (-ab + bc).normalized()
+			var center := b + bisector * (cr / maxf(cos(half_angle), 0.001))
+			var ang_from := (p_in - center).angle()
+			var ang_to := (b + bc * cr - center).angle()
+			if ang_to < ang_from:
+				ang_to += TAU
+			var steps := 14
+			for s in range(steps + 1):
+				var t := float(s) / float(steps)
+				var ang := ang_from + (ang_to - ang_from) * t
+				pts.append(center + Vector2(cos(ang), sin(ang)) * real_radius)
+		if pts.size() > 0:
+			pts.append(pts[0])
+		_geo_pts = pts
+		_geo_cum_len = PackedFloat32Array()
+		_geo_cum_len.resize(pts.size())
+		var acc := 0.0
+		if pts.size() > 0:
+			_geo_cum_len[0] = 0.0
+			for idx in range(1, pts.size()):
+				acc += pts[idx - 1].distance_to(pts[idx])
+				_geo_cum_len[idx] = acc
+		_geo_total_len = acc
 
 	func _draw() -> void:
 		if t_max <= 0.0: return
-		if size != _geo_size: _rebuild_geo()
+		if size != _geo_size or _geo_pts.size() < 4:
+			_rebuild_geo()
 		if _geo_total_len <= 0.0: return
 		var ratio := clampf(t_cur / t_max, 0.0, 1.0)
 		var col : Color
 		if ratio > 0.25:
-			col = Color(1.0, 1.0, 1.0, 0.92)
+			col = Color(1.0, 1.0, 1.0, 0.96)
 		else:
 			var f := ratio / 0.25
-			col = Color(1.0, f * 0.8, f * 0.8, 0.92)
-		_draw_diamond(Color(1, 1, 1, 0.15))
-		_draw_diamond_partial(ratio, col)
+			col = Color(1.0, f * 0.78, f * 0.78, 0.96)
 
-	func _draw_diamond(col: Color) -> void:
-		for i in 4:
-			var a  := _geo_corners[i]; var b := _geo_corners[i + 1]; var c := _geo_corners[(i + 2) % 4]
-			var ab := (b - a).normalized(); var bc := (c - b).normalized()
-			draw_line(a + ab * _geo_cr, b - ab * _geo_cr, col, _geo_th, true)
-			var half_angle  := absf((-ab).angle_to(bc)) * 0.5
-			var real_radius := _geo_cr * tan(half_angle)
-			var center      := b + (-ab + bc).normalized() * (_geo_cr / cos(half_angle))
-			var angle_from  := (b - ab * _geo_cr - center).angle()
-			var angle_to    := (b + bc * _geo_cr - center).angle()
-			if angle_to < angle_from: angle_to += TAU
-			draw_arc(center, real_radius, angle_from, angle_to, 24, col, _geo_th, true)
+		# Smooth continuous backing rim & track with no interior seams
+		draw_polyline(_geo_pts, Color(0.05, 0.12, 0.22, 0.48), _geo_th + 1.8, true)
+		draw_polyline(_geo_pts, Color(1.0, 1.0, 1.0, 0.22), _geo_th, true)
 
-	func _draw_diamond_partial(ratio: float, col: Color) -> void:
 		var target := _geo_total_len * ratio
-		var drawn  := 0.0
-		for i in 4:
-			var a := _geo_corners[i]; var b := _geo_corners[i+1]
-			var ab := (b-a).normalized(); var p0 := a + ab * _geo_cr
-			var line_l := _geo_line_lens[i]
-			if drawn < target and line_l > 0.0:
-				var remain := target - drawn; var t := minf(remain / line_l, 1.0)
-				draw_line(p0, p0.lerp(b - ab * _geo_cr, t), col, _geo_th, true)
-				drawn += line_l * t
-			var arc_l := _geo_arc_lens[i]
-			if drawn < target and arc_l > 0.0:
-				var remain := target - drawn; var t := minf(remain / arc_l, 1.0)
-				draw_arc(_geo_centers[i], _geo_real_radii[i], _geo_angles_from[i],
-					_geo_angles_from[i] + _geo_arc_sweeps[i] * t, 24, col, _geo_th, true)
-				drawn += arc_l * t
+		if target <= 0.5:
+			return
+		var sub := PackedVector2Array()
+		sub.append(_geo_pts[0])
+		for idx in range(1, _geo_pts.size()):
+			var seg_end := _geo_cum_len[idx]
+			if seg_end <= target:
+				sub.append(_geo_pts[idx])
+			else:
+				var seg_start := _geo_cum_len[idx - 1]
+				var seg_len := seg_end - seg_start
+				if seg_len > 0.001:
+					var frac := clampf((target - seg_start) / seg_len, 0.0, 1.0)
+					sub.append(_geo_pts[idx - 1].lerp(_geo_pts[idx], frac))
+				break
+		if sub.size() >= 2:
+			draw_polyline(sub, col, _geo_th, true)
 
 
 # ═══════════════════════════════════════════════════════════════════════

@@ -1,20 +1,15 @@
 package game
 
-// cosmetics.go — Karakter özelleştirme: şapka / gözlük / kıyafet / ayakkabı.
-//
-// Satın alma NIM ile yapılır ve VS room giriş ücreti akışıyla AYNI doğrulama
-// makinesini kullanır (verifyIncomingVSPayment / txMatchesVSPayment,
-// vsroom.go) — sadece memo şeması farklı ("cosmetic:<item_id>:<player_id>").
-// Katalog burada sabit bir Go slice'ı olarak tutuluyor (DB'de değil — bu
-// config, oyuncu verisi değil). Yeni asset eklerken sadece bu slice'a yeni
-// bir CosmeticItem eklemek yeterli; `ID` alanı client'taki
-// game/scripts/CosmeticsCatalog.gd içindeki texture-lookup key'iyle birebir
-// aynı olmalı.
+// cosmetics.go — Hero unlock progression, shard chests & cosmetics catalog.
+// Matches all 19 shipped cosmetic assets under godot-game/assets/cosmetics/
+// and all 5 playable heroes under godot-game/assets/players/.
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
@@ -24,43 +19,64 @@ import (
 	"nimjump-backend/models"
 )
 
-const cosmeticsKeyPrefix = "cosmetics:"
+const (
+	cosmeticsKeyPrefix = "cosmetics:"
+	inventoryKeyPrefix = "inv:"
+	StoreChestCost     = 100
+)
 
 // cosmeticsLocks — per-player mutex serializing all read-modify-write access
-// to a player's PlayerCosmetics record. Same pattern/reason as vsRoomLock in
-// vsroom.go: GetCosmetics -> mutate Owned/Equipped -> saveCosmetics is a
-// classic TOCTOU "lost update" if two writers race (e.g. two purchases in
-// quick succession, a live buy racing the 90s background reconciler pass, or
-// a buy racing an equip). Without this lock a player could pay real NIM for
-// two items and have one purchase silently clobbered by the other's stale
-// read — house never loses money, but a paying customer can be denied goods
-// they already paid for, with no automatic recovery.
-//
-// BUG FIX (security audit): added — previously ConfirmCosmeticPurchase,
-// ReconcileCosmeticPayments, and EquipCosmetic all did unlocked
-// read-append-save on the same record.
-var cosmeticsLocks sync.Map // playerID → *sync.Mutex
+// to PlayerCosmetics and PlayerInventory records.
+var cosmeticsLocks sync.Map // playerID -> *sync.Mutex
 
 func cosmeticsLock(playerID string) *sync.Mutex {
 	v, _ := cosmeticsLocks.LoadOrStore(playerID, &sync.Mutex{})
 	return v.(*sync.Mutex)
 }
 
-// CosmeticCatalog — satılan tüm kozmetikler. Gerçek asset'ler eklendikçe
-// buraya yeni satırlar eklenir; fiyatlar admin panelinden değil şu an
-// sadece kod üzerinden değiştiriliyor (basit tutmak için — istenirse
-// ileride AppConfig gibi DB'ye taşınabilir).
-var CosmeticCatalog = []models.CosmeticItem{
-	{ID: "hat_red_cap", Name: "Red Cap", Slot: "hat", PriceNIM: 5},
-	{ID: "hat_top_hat", Name: "Top Hat", Slot: "hat", PriceNIM: 10},
-	{ID: "hat_party", Name: "Party Hat", Slot: "hat", PriceNIM: 8},
-	{ID: "glasses_shades", Name: "Cool Shades", Slot: "glasses", PriceNIM: 5},
-	{ID: "glasses_nerd", Name: "Nerd Glasses", Slot: "glasses", PriceNIM: 4},
-	{ID: "shoes_sneakers", Name: "Sneakers", Slot: "shoes", PriceNIM: 5},
-	{ID: "shoes_boots", Name: "Boots", Slot: "shoes", PriceNIM: 6},
-	{ID: "outfit_tux", Name: "Tuxedo", Slot: "outfit", PriceNIM: 15},
-	{ID: "outfit_superhero", Name: "Superhero Cape", Slot: "outfit", PriceNIM: 18},
+var HeroCatalog = []models.HeroItem{
+	{Idx: 0, CharIdx: 0, ID: "bunny1", Name: "Cocoa", Desc: "Fast + Light", Description: "Fast + Light", Rarity: "common"},
+	{Idx: 1, CharIdx: 1, ID: "bunny2", Name: "Lilac", Desc: "Heavy + Strong", Description: "Heavy + Strong", Rarity: "rare"},
+	{Idx: 2, CharIdx: 2, ID: "bunny3", Name: "Specs", Desc: "Balanced", Description: "Balanced", Rarity: "rare"},
+	{Idx: 3, CharIdx: 3, ID: "bunny4", Name: "Topper", Desc: "Strong + Slow", Description: "Strong + Slow", Rarity: "epic"},
+	{Idx: 4, CharIdx: 4, ID: "bunny5", Name: "Rosie", Desc: "Light + Bouncy", Description: "Light + Bouncy", Rarity: "legendary"},
 }
+
+// CosmeticCatalog — matches exact shipped files under godot-game/assets/cosmetics/.
+var CosmeticCatalog = []models.CosmeticItem{
+	// Hats
+	{ID: "hat_aviator", Name: "Aviator Cap", Slot: "hat", Rarity: "common", PriceNIM: 5},
+	{ID: "hat_viking", Name: "Viking Helm", Slot: "hat", Rarity: "rare", PriceNIM: 8},
+	{ID: "hat_halo", Name: "Angel Halo", Slot: "hat", Rarity: "epic", PriceNIM: 15},
+	{ID: "hat_wizard", Name: "Wizard Hat", Slot: "hat", Rarity: "epic", PriceNIM: 12},
+	{ID: "hat_crown", Name: "Royal Crown", Slot: "hat", Rarity: "legendary", PriceNIM: 20},
+
+	// Glasses
+	{ID: "glasses_nerd", Name: "Nerd Glasses", Slot: "glasses", Rarity: "common", PriceNIM: 4},
+	{ID: "glasses_shades", Name: "Cool Shades", Slot: "glasses", Rarity: "common", PriceNIM: 5},
+	{ID: "glasses_monocle", Name: "Gold Monocle", Slot: "glasses", Rarity: "rare", PriceNIM: 8},
+	{ID: "glasses_star", Name: "Star Shades", Slot: "glasses", Rarity: "epic", PriceNIM: 10},
+	{ID: "glasses_visor", Name: "Cyber Visor", Slot: "glasses", Rarity: "legendary", PriceNIM: 18},
+
+	// Outfits
+	{ID: "outfit_scarf", Name: "Cozy Scarf", Slot: "outfit", Rarity: "common", PriceNIM: 6},
+	{ID: "outfit_vest", Name: "Explorer Vest", Slot: "outfit", Rarity: "rare", PriceNIM: 10},
+	{ID: "outfit_cape", Name: "Hero Cape", Slot: "outfit", Rarity: "epic", PriceNIM: 16},
+	{ID: "outfit_cloak", Name: "Mystic Cloak", Slot: "outfit", Rarity: "epic", PriceNIM: 18},
+	{ID: "outfit_astro", Name: "Astro Suit", Slot: "outfit", Rarity: "legendary", PriceNIM: 25},
+
+	// Shoes
+	{ID: "shoes_ninja", Name: "Ninja Tabi", Slot: "shoes", Rarity: "common", PriceNIM: 6},
+	{ID: "shoes_frost", Name: "Frost Boots", Slot: "shoes", Rarity: "rare", PriceNIM: 10},
+	{ID: "shoes_gold", Name: "Golden Kicks", Slot: "shoes", Rarity: "epic", PriceNIM: 15},
+	{ID: "shoes_rocket", Name: "Rocket Boots", Slot: "shoes", Rarity: "legendary", PriceNIM: 22},
+}
+
+var (
+	shardReqCosmetic = map[string]int{"common": 3, "rare": 5, "epic": 8, "legendary": 12}
+	shardReqHero     = map[string]int{"common": 3, "rare": 6, "epic": 10, "legendary": 14}
+	rarityWeight     = map[string]int{"common": 55, "rare": 30, "epic": 12, "legendary": 4}
+)
 
 func cosmeticByID(id string) *models.CosmeticItem {
 	for i := range CosmeticCatalog {
@@ -71,12 +87,23 @@ func cosmeticByID(id string) *models.CosmeticItem {
 	return nil
 }
 
-func cosmeticsKey(playerID string) []byte {
-	return []byte(cosmeticsKeyPrefix + playerID)
+func heroByIdx(idx int) *models.HeroItem {
+	for i := range HeroCatalog {
+		if HeroCatalog[i].Idx == idx {
+			return &HeroCatalog[i]
+		}
+	}
+	return nil
 }
 
-// GetCosmetics — bir oyuncunun sahip olduğu + o an giydiği kozmetikler.
-// Kayıt yoksa boş (ama nil olmayan) bir PlayerCosmetics döner.
+func heroShardKey(idx int) string {
+	return fmt.Sprintf("char:%d", idx)
+}
+
+func cosmeticsKey(playerID string) []byte { return []byte(cosmeticsKeyPrefix + playerID) }
+func inventoryKey(playerID string) []byte { return []byte(inventoryKeyPrefix + playerID) }
+
+// GetCosmetics — reads legacy/cosmetic-purchase record for playerID.
 func (s *Store) GetCosmetics(playerID string) models.PlayerCosmetics {
 	var pc models.PlayerCosmetics
 	_ = s.db.View(func(txn *badger.Txn) error {
@@ -107,28 +134,412 @@ func (s *Store) saveCosmetics(playerID string, pc models.PlayerCosmetics) error 
 	})
 }
 
-func ownsCosmetic(pc models.PlayerCosmetics, itemID string) bool {
-	for _, id := range pc.Owned {
-		if id == itemID {
+func (s *Store) readInventoryUnlocked(playerID string) (models.PlayerInventory, bool) {
+	var inv models.PlayerInventory
+	found := false
+	_ = s.db.View(func(txn *badger.Txn) error {
+		item, err := txn.Get(inventoryKey(playerID))
+		if err != nil {
+			return err
+		}
+		found = true
+		return item.Value(func(v []byte) error {
+			return json.Unmarshal(v, &inv)
+		})
+	})
+	return inv, found
+}
+
+func (s *Store) saveInventoryUnlocked(playerID string, inv models.PlayerInventory) error {
+	data, err := json.Marshal(inv)
+	if err != nil {
+		return err
+	}
+	return s.db.Update(func(txn *badger.Txn) error {
+		return txn.Set(inventoryKey(playerID), data)
+	})
+}
+
+func containsInt(slice []int, v int) bool {
+	for _, x := range slice {
+		if x == v {
 			return true
 		}
 	}
 	return false
 }
 
+func containsStr(slice []string, v string) bool {
+	for _, x := range slice {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeInventory(inv *models.PlayerInventory, pc models.PlayerCosmetics) {
+	if !containsInt(inv.UnlockedChars, 0) {
+		inv.UnlockedChars = append([]int{0}, inv.UnlockedChars...)
+	}
+	if !containsInt(inv.UnlockedChars, inv.SelectedChar) {
+		inv.SelectedChar = 0
+	}
+	if inv.Shards == nil {
+		inv.Shards = map[string]int{}
+	}
+	if inv.Equipped == nil {
+		inv.Equipped = map[string]string{}
+	}
+	if inv.OwnedCosmetics == nil {
+		inv.OwnedCosmetics = []string{}
+	}
+	for _, id := range pc.Owned {
+		if !containsStr(inv.OwnedCosmetics, id) {
+			inv.OwnedCosmetics = append(inv.OwnedCosmetics, id)
+		}
+	}
+	for slot, id := range pc.Equipped {
+		if _, exists := inv.Equipped[slot]; !exists && id != "" {
+			inv.Equipped[slot] = id
+		}
+	}
+	// Purge any unknown/removed cosmetic IDs cleanly
+	for slot, id := range inv.Equipped {
+		if id == "" || cosmeticByID(id) == nil {
+			delete(inv.Equipped, slot)
+		}
+	}
+	inv.Initialized = true
+}
+
+// GetOrInitInventory — returns player's full progression inventory, initializing
+// Cocoa (0) + 1 welcome treasure chest on first visit.
+func (s *Store) GetOrInitInventory(playerID string) (models.PlayerInventory, error) {
+	if playerID == "" {
+		return models.PlayerInventory{
+			UnlockedChars:  []int{0},
+			OwnedCosmetics: []string{},
+			Shards:         map[string]int{},
+			Equipped:       map[string]string{},
+		}, fmt.Errorf("missing_player_id")
+	}
+	lock := cosmeticsLock(playerID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	inv, found := s.readInventoryUnlocked(playerID)
+	pc := s.GetCosmetics(playerID)
+	if !found || !inv.Initialized {
+		inv = models.PlayerInventory{
+			UnlockedChars:  []int{0},
+			SelectedChar:   0,
+			OwnedCosmetics: []string{},
+			Shards:         map[string]int{},
+			Equipped:       map[string]string{},
+			Chests:         1,
+			NIMBalance:     0,
+			Initialized:    true,
+		}
+		normalizeInventory(&inv, pc)
+		if err := s.saveInventoryUnlocked(playerID, inv); err != nil {
+			return inv, err
+		}
+		return inv, nil
+	}
+	normalizeInventory(&inv, pc)
+	return inv, nil
+}
+
+// AddChests adds (or removes if positive) delta chests safely.
+func (s *Store) AddChests(playerID string, delta int) (models.PlayerInventory, error) {
+	if playerID == "" || delta <= 0 {
+		return s.GetOrInitInventory(playerID)
+	}
+	lock := cosmeticsLock(playerID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	inv, found := s.readInventoryUnlocked(playerID)
+	pc := s.GetCosmetics(playerID)
+	if !found || !inv.Initialized {
+		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+	}
+	normalizeInventory(&inv, pc)
+	inv.Chests += delta
+	if err := s.saveInventoryUnlocked(playerID, inv); err != nil {
+		return inv, err
+	}
+	return inv, nil
+}
+
+// AddNIMBalance credits in-game NIM balance cleanly.
+func (s *Store) AddNIMBalance(playerID string, delta int) (models.PlayerInventory, error) {
+	if playerID == "" || delta <= 0 {
+		return s.GetOrInitInventory(playerID)
+	}
+	lock := cosmeticsLock(playerID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	inv, found := s.readInventoryUnlocked(playerID)
+	pc := s.GetCosmetics(playerID)
+	if !found || !inv.Initialized {
+		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+	}
+	normalizeInventory(&inv, pc)
+	inv.NIMBalance += delta
+	if err := s.saveInventoryUnlocked(playerID, inv); err != nil {
+		return inv, err
+	}
+	return inv, nil
+}
+
+// SpendCoinsAndAddChest atomically deducts coinCost from NIMBalance and grants chests.
+func (s *Store) SpendCoinsAndAddChest(playerID string, coinCost int, chests int) (models.PlayerInventory, error) {
+	if playerID == "" {
+		return models.PlayerInventory{}, fmt.Errorf("auth_required")
+	}
+	if coinCost <= 0 || chests <= 0 {
+		return models.PlayerInventory{}, fmt.Errorf("invalid_amount")
+	}
+	lock := cosmeticsLock(playerID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	inv, found := s.readInventoryUnlocked(playerID)
+	pc := s.GetCosmetics(playerID)
+	if !found || !inv.Initialized {
+		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+	}
+	normalizeInventory(&inv, pc)
+	if inv.NIMBalance < coinCost {
+		return inv, fmt.Errorf("insufficient_coins")
+	}
+	inv.NIMBalance -= coinCost
+	inv.Chests += chests
+	if err := s.saveInventoryUnlocked(playerID, inv); err != nil {
+		return inv, err
+	}
+	return inv, nil
+}
+
+func cryptoRandInt(max int) int {
+	if max <= 1 {
+		return 0
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)))
+	if err != nil {
+		return 0
+	}
+	return int(n.Int64())
+}
+
+// OpenChest consumes 1 chest, rolls a weighted shard drop (unlocking the hero/cosmetic
+// once shard threshold is reached, or granting 10 NIM for duplicates), and persists.
+func (s *Store) OpenChest(playerID string) (models.ChestOpenReward, models.PlayerInventory, error) {
+	lock := cosmeticsLock(playerID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	inv, found := s.readInventoryUnlocked(playerID)
+	pc := s.GetCosmetics(playerID)
+	if !found || !inv.Initialized {
+		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+	}
+	normalizeInventory(&inv, pc)
+
+	if inv.Chests <= 0 {
+		return models.ChestOpenReward{}, inv, fmt.Errorf("no_chests_available")
+	}
+
+	type candidate struct {
+		kind    string
+		charIdx int
+		item    *models.CosmeticItem
+		hero    *models.HeroItem
+		weight  int
+	}
+	var lockedPool []candidate
+	for i := range HeroCatalog {
+		h := &HeroCatalog[i]
+		if !containsInt(inv.UnlockedChars, h.Idx) {
+			w := rarityWeight[h.Rarity]
+			if w <= 0 {
+				w = 10
+			}
+			// Give locked heroes slightly higher weight so hero unlocks feel exciting
+			lockedPool = append(lockedPool, candidate{kind: "character", charIdx: h.Idx, hero: h, weight: w * 2})
+		}
+	}
+	for i := range CosmeticCatalog {
+		c := &CosmeticCatalog[i]
+		if !containsStr(inv.OwnedCosmetics, c.ID) {
+			w := rarityWeight[c.Rarity]
+			if w <= 0 {
+				w = 10
+			}
+			lockedPool = append(lockedPool, candidate{kind: "cosmetic", item: c, weight: w})
+		}
+	}
+
+	inv.Chests--
+
+	var reward models.ChestOpenReward
+	if len(lockedPool) == 0 {
+		// Everything already unlocked — pick a showcase cosmetic & give 10 NIM refund
+		c := &CosmeticCatalog[cryptoRandInt(len(CosmeticCatalog))]
+		inv.NIMBalance += 10
+		reward = models.ChestOpenReward{
+			Kind:        "cosmetic",
+			ID:          c.ID,
+			Slot:        c.Slot,
+			Name:        c.Name,
+			Rarity:      c.Rarity,
+			IsDuplicate: true,
+			NIMRefund:   10,
+		}
+	} else {
+		totalWeight := 0
+		for _, c := range lockedPool {
+			totalWeight += c.weight
+		}
+		roll := cryptoRandInt(totalWeight)
+		picked := lockedPool[0]
+		acc := 0
+		for _, c := range lockedPool {
+			acc += c.weight
+			if roll < acc {
+				picked = c
+				break
+			}
+		}
+
+		// Gain 1 or 2 shards (higher chance for 2 shards on common/rare)
+		gain := 1
+		if cryptoRandInt(100) < 35 {
+			gain = 2
+		}
+
+		if picked.kind == "character" {
+			h := picked.hero
+			req := shardReqHero[h.Rarity]
+			if req <= 0 {
+				req = 6
+			}
+			sKey := heroShardKey(h.Idx)
+			cur := inv.Shards[sKey] + gain
+			unlockedNow := false
+			if cur >= req {
+				cur = req
+				unlockedNow = true
+				if !containsInt(inv.UnlockedChars, h.Idx) {
+					inv.UnlockedChars = append(inv.UnlockedChars, h.Idx)
+				}
+			}
+			inv.Shards[sKey] = cur
+			reward = models.ChestOpenReward{
+				Kind:           "character",
+				ID:             h.ID,
+				CharIdx:        h.Idx,
+				Name:           h.Name,
+				Rarity:         h.Rarity,
+				ShardsGained:   gain,
+				ShardsTotal:    cur,
+				ShardsRequired: req,
+				UnlockedNow:    unlockedNow,
+			}
+		} else {
+			c := picked.item
+			req := shardReqCosmetic[c.Rarity]
+			if req <= 0 {
+				req = 5
+			}
+			cur := inv.Shards[c.ID] + gain
+			unlockedNow := false
+			if cur >= req {
+				cur = req
+				unlockedNow = true
+				if !containsStr(inv.OwnedCosmetics, c.ID) {
+					inv.OwnedCosmetics = append(inv.OwnedCosmetics, c.ID)
+				}
+				if !containsStr(pc.Owned, c.ID) {
+					pc.Owned = append(pc.Owned, c.ID)
+					_ = s.saveCosmetics(playerID, pc)
+				}
+			}
+			inv.Shards[c.ID] = cur
+			reward = models.ChestOpenReward{
+				Kind:           "cosmetic",
+				ID:             c.ID,
+				Slot:           c.Slot,
+				Name:           c.Name,
+				Rarity:         c.Rarity,
+				ShardsGained:   gain,
+				ShardsTotal:    cur,
+				ShardsRequired: req,
+				UnlockedNow:    unlockedNow,
+			}
+		}
+	}
+
+	if err := s.saveInventoryUnlocked(playerID, inv); err != nil {
+		return models.ChestOpenReward{}, inv, err
+	}
+	log.Printf("[CHEST_OPEN] player=%s kind=%s id=%s shards=+%d unlocked=%v chests_left=%d",
+		playerID[:min8s(playerID)], reward.Kind, reward.ID, reward.ShardsGained, reward.UnlockedNow, inv.Chests)
+	return reward, inv, nil
+}
+
+// SelectCharacter — equips an unlocked hero character.
+func (s *Store) SelectCharacter(playerID string, charIdx int) (models.PlayerInventory, error) {
+	if heroByIdx(charIdx) == nil {
+		return models.PlayerInventory{}, fmt.Errorf("unknown_character")
+	}
+	lock := cosmeticsLock(playerID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	inv, found := s.readInventoryUnlocked(playerID)
+	pc := s.GetCosmetics(playerID)
+	if !found || !inv.Initialized {
+		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+	}
+	normalizeInventory(&inv, pc)
+
+	if !containsInt(inv.UnlockedChars, charIdx) {
+		return inv, fmt.Errorf("character_locked")
+	}
+	inv.SelectedChar = charIdx
+	if err := s.saveInventoryUnlocked(playerID, inv); err != nil {
+		return inv, err
+	}
+	return inv, nil
+}
+
+// IsCharacterUnlocked returns true if charIdx is unlocked for playerID.
+func (s *Store) IsCharacterUnlocked(playerID string, charIdx int) bool {
+	if charIdx == 0 {
+		return true
+	}
+	inv, err := s.GetOrInitInventory(playerID)
+	if err != nil {
+		return charIdx == 0
+	}
+	return containsInt(inv.UnlockedChars, charIdx)
+}
+
+func ownsCosmetic(pc models.PlayerCosmetics, itemID string) bool {
+	return containsStr(pc.Owned, itemID)
+}
+
 // CosmeticMemo — exported so handlers/cosmetics.go can hand the exact memo
-// string to the client in the catalog response (client must never construct
-// this itself — same pattern as VS room's server-computed pay_memo).
+// string to the client in the catalog response.
 func CosmeticMemo(itemID, playerID string) string {
 	return fmt.Sprintf("cosmetic:%s:%s", itemID, playerID)
 }
 
-// ConfirmCosmeticPurchase — client'ın bildirdiği tx_hash'in gerçekten bu
-// item için app cüzdanına doğru miktarda + doğru memo ile ödendiğini RPC
-// üzerinden doğrular (vsroom.go'daki verifyIncomingVSPayment/
-// txMatchesVSPayment tamamen jenerik — sadece memo/miktar/adres karşılaştırıyor,
-// VS room'a özel bir şey yok), sonra item'ı oyuncuya kalıcı olarak açar.
-// Idempotent: zaten sahipse tekrar tx doğrulamadan mevcut durumu döner.
+// ConfirmCosmeticPurchase — RPC payment confirmation for NIM cosmetics.
 func (s *Store) ConfirmCosmeticPurchase(playerID, itemID, txHash string) (models.PlayerCosmetics, error) {
 	lock := cosmeticsLock(playerID)
 	lock.Lock()
@@ -150,7 +561,7 @@ func (s *Store) ConfirmCosmeticPurchase(playerID, itemID, txHash string) (models
 	expectedLuna := int64(item.PriceNIM * float64(NimLunaMultiplier))
 	expectedMemo := CosmeticMemo(itemID, playerID)
 
-	ok, verr := verifyIncomingVSPayment(cfg, txHash, expectedMemo, expectedLuna)
+	ok, verr := verifyIncomingPayment(cfg, txHash, expectedMemo, expectedLuna)
 	if verr != nil {
 		return models.PlayerCosmetics{}, fmt.Errorf("verify_failed: %w", verr)
 	}
@@ -162,25 +573,16 @@ func (s *Store) ConfirmCosmeticPurchase(playerID, itemID, txHash string) (models
 	if err := s.saveCosmetics(playerID, pc); err != nil {
 		return models.PlayerCosmetics{}, err
 	}
+	inv, found := s.readInventoryUnlocked(playerID)
+	if found && inv.Initialized {
+		normalizeInventory(&inv, pc)
+		_ = s.saveInventoryUnlocked(playerID, inv)
+	}
 	log.Printf("[COSMETICS] purchase confirmed player=%s item=%s tx=%s", playerID, itemID, txHash)
 	return pc, nil
 }
 
-// ReconcileCosmeticPayments — safety net for cosmetics purchases, same class
-// of fix as ReconcileVSPayments/StartVSPaymentReconciler in vsroom.go.
-//
-// BUG FIX (security audit): ConfirmCosmeticPurchase only ever runs when the
-// client successfully calls the backend AFTER the wallet sends the payment —
-// if that call is lost (tab closed, network drop, app crash mid-flow), the
-// player has paid real NIM on-chain but the item never unlocks, and until
-// now nothing — no background job, no admin tool — would ever notice or
-// recover it. This mirrors exactly the "lost confirm callback" bug already
-// found and fixed for VS room payments; cosmetics had no equivalent safety
-// net at all. Since the memo directly encodes both the item and the payer
-// (cosmetic:<item_id>:<player_id>, unique per purchase — unlike VS's
-// per-room-role memo, there's no reservation/attribution ambiguity here to
-// worry about), this can safely just re-derive and grant straight from the
-// memo with no extra identity verification needed.
+// ReconcileCosmeticPayments — background safety net for lost confirm callbacks.
 func (s *Store) ReconcileCosmeticPayments() {
 	cfg := s.GetNimiqConfig()
 	if cfg.WalletAddress == "" {
@@ -218,13 +620,10 @@ func (s *Store) ReconcileCosmeticPayments() {
 		}
 		expectedLuna := int64(item.PriceNIM * float64(NimLunaMultiplier))
 		if int64(valueLuna) < expectedLuna {
-			continue // underpaid or unrelated tx that happens to share a memo prefix
+			continue
 		}
 		hash, _ := tx["hash"].(string)
 
-		// Hold the same per-player lock as ConfirmCosmeticPurchase/EquipCosmetic
-		// for the full read-check-write so this background pass can never race
-		// (and lose an update against) a live confirm/equip call.
 		func() {
 			lock := cosmeticsLock(playerID)
 			lock.Lock()
@@ -232,20 +631,23 @@ func (s *Store) ReconcileCosmeticPayments() {
 
 			pc := s.GetCosmetics(playerID)
 			if ownsCosmetic(pc, itemID) {
-				return // already granted — fast path already handled it, or a prior reconcile pass did
+				return
 			}
 			pc.Owned = append(pc.Owned, itemID)
 			if serr := s.saveCosmetics(playerID, pc); serr != nil {
 				log.Printf("[COSMETICS] reconcile: save failed player=%s item=%s: %v", playerID, itemID, serr)
 				return
 			}
-			log.Printf("[COSMETICS] reconcile: granted item=%s to player=%s tx=%s (confirm call was lost)", itemID, playerID, hash)
+			inv, found := s.readInventoryUnlocked(playerID)
+			if found && inv.Initialized {
+				normalizeInventory(&inv, pc)
+				_ = s.saveInventoryUnlocked(playerID, inv)
+			}
+			log.Printf("[COSMETICS] reconcile: granted item=%s to player=%s tx=%s", itemID, playerID, hash)
 		}()
 	}
 }
 
-// StartCosmeticsReconciler — background safety net, same cadence/pattern as
-// StartVSPaymentReconciler. Call once at startup.
 func (s *Store) StartCosmeticsReconciler() {
 	go func() {
 		time.Sleep(20 * time.Second)
@@ -256,15 +658,26 @@ func (s *Store) StartCosmeticsReconciler() {
 	}()
 }
 
-// EquipCosmetic — bir slotu bir item'a ayarlar, itemID == "" ise o slotu
-// çıkarır (unequip). Item o slota ait olmalı ve (ücretliyse) daha önce satın
-// alınmış olmalı.
+// EquipCosmetic equips/unequips an owned cosmetic on slot and keeps both
+// PlayerCosmetics and PlayerInventory synchronized.
 func (s *Store) EquipCosmetic(playerID, slot, itemID string) (models.PlayerCosmetics, error) {
+	switch slot {
+	case "hat", "glasses", "outfit", "shoes":
+	default:
+		return models.PlayerCosmetics{}, fmt.Errorf("invalid_slot")
+	}
+
 	lock := cosmeticsLock(playerID)
 	lock.Lock()
 	defer lock.Unlock()
 
+	inv, found := s.readInventoryUnlocked(playerID)
 	pc := s.GetCosmetics(playerID)
+	if !found || !inv.Initialized {
+		inv = models.PlayerInventory{UnlockedChars: []int{0}, Chests: 1, Initialized: true}
+	}
+	normalizeInventory(&inv, pc)
+
 	if itemID != "" {
 		item := cosmeticByID(itemID)
 		if item == nil {
@@ -273,7 +686,7 @@ func (s *Store) EquipCosmetic(playerID, slot, itemID string) (models.PlayerCosme
 		if item.Slot != slot {
 			return pc, fmt.Errorf("slot_mismatch")
 		}
-		if item.PriceNIM > 0 && !ownsCosmetic(pc, itemID) {
+		if !containsStr(inv.OwnedCosmetics, itemID) && !ownsCosmetic(pc, itemID) {
 			return pc, fmt.Errorf("not_owned")
 		}
 	}
@@ -282,10 +695,15 @@ func (s *Store) EquipCosmetic(playerID, slot, itemID string) (models.PlayerCosme
 	}
 	if itemID == "" {
 		delete(pc.Equipped, slot)
+		delete(inv.Equipped, slot)
 	} else {
 		pc.Equipped[slot] = itemID
+		inv.Equipped[slot] = itemID
 	}
 	if err := s.saveCosmetics(playerID, pc); err != nil {
+		return pc, err
+	}
+	if err := s.saveInventoryUnlocked(playerID, inv); err != nil {
 		return pc, err
 	}
 	return pc, nil

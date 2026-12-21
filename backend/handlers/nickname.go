@@ -110,22 +110,3 @@ func (s *Server) handleNicknameSet(ctx *fasthttp.RequestCtx) {
 		"cooldown_end": pn.CooldownEnd,
 	})
 }
-
-// GET /backend/nickname/check?nickname=foo — public availability check
-func (s *Server) handleNicknameCheck(ctx *fasthttp.RequestCtx) {
-	nick := strings.ToLower(strings.TrimSpace(string(ctx.QueryArgs().Peek("nickname"))))
-	if !nicknameRe.MatchString(nick) {
-		writeJSON(ctx, 200, map[string]any{"available": false, "reason": "invalid_format"})
-		return
-	}
-	owner, err := s.Store.GetPlayerByNickname(nick)
-	if err != nil {
-		writeErr(ctx, 500, "db_error")
-		return
-	}
-	if owner != "" {
-		writeJSON(ctx, 200, map[string]any{"available": false, "reason": "taken"})
-		return
-	}
-	writeJSON(ctx, 200, map[string]any{"available": true})
-}

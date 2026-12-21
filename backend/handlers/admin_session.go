@@ -176,7 +176,11 @@ func (s *Server) handleAdminMe(ctx *fasthttp.RequestCtx) {
 	// redirect — this must never be served stale/cached, it's the exact
 	// check the login page uses to decide whether to bounce forward.
 	ctx.Response.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
-	writeJSON(ctx, 200, map[string]any{"authenticated": s.adminSessionOK(ctx)})
+	_, _, configured := adminCredentialsConfigured()
+	writeJSON(ctx, 200, map[string]any{
+		"authenticated": s.adminSessionOK(ctx),
+		"configured":    configured,
+	})
 }
 
 // requireAdminSession — for /backend/admin/* JSON API routes. 401 JSON on
@@ -209,7 +213,7 @@ func (s *Server) requireAdminSession(next fasthttp.RequestHandler) fasthttp.Requ
 		switch string(ctx.Method()) {
 		case "POST", "PUT", "PATCH", "DELETE":
 			origin := string(ctx.Request.Header.Peek("Origin"))
-			if origin == "" || !IsAllowedOrigin(origin) {
+			if origin == "" || !IsAllowedRequestOrigin(ctx, origin) {
 				log.Printf("[ADMIN_CSRF] blocked mutating request origin=%q path=%s ip=%s", origin, ctx.Path(), realClientIP(ctx))
 				ctx.SetStatusCode(403)
 				writeJSON(ctx, 403, map[string]any{"error": "csrf_origin_required"})

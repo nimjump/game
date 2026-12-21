@@ -31,7 +31,7 @@ func TestRewardLuna(t *testing.T) {
 		{-1, 0},
 		{0.000001, 0}, // below one luna → rounds to 0
 		{0.000004, 0}, // still 0
-		{0.00001, 1},  // exactly one luna (the VS join ping)
+		{0.00001, 1},  // exactly one luna
 		{0.5, 50000},  // typical prize
 		{12.34567, 1234567},
 	}
@@ -61,7 +61,7 @@ func TestQueueRewardRejectsZeroAmount(t *testing.T) {
 	}
 
 	// Direct-address path too.
-	if _, err := s.QueueRewardToAddress("NQ07 0000 0000 0000 0000 0000 0000 0000 0000", 0.000004, "vsroom:x:refund"); !errors.Is(err, ErrZeroRewardAmount) {
+	if _, err := s.QueueRewardToAddress("NQ07 0000 0000 0000 0000 0000 0000 0000 0000", 0.000004, "reward:x:refund"); !errors.Is(err, ErrZeroRewardAmount) {
 		t.Fatalf("QueueRewardToAddress(0.000004) err = %v, want ErrZeroRewardAmount", err)
 	}
 }

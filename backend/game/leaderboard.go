@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -665,12 +666,18 @@ func (s *Store) PayWinnersForPeriod(periodType, period string) (int, error) {
 		if w.PrizeNIM <= 0 {
 			continue
 		}
-		reason := fmt.Sprintf("leaderboard:%s:%s:rank%d", periodType, period, w.Rank)
-		if _, rerr := s.QueueReward(w.PlayerID, w.PrizeNIM, reason); rerr == nil {
-			queued++
-		} else {
-			log.Printf("[LEADERBOARD_PAYOUT] QueueReward failed player=%s period=%s rank=%d: %v",
-				w.PlayerID, period, w.Rank, rerr)
+		if s.IsNimiqPayPlayer(w.PlayerID) {
+			reason := fmt.Sprintf("leaderboard:%s:%s:rank%d", periodType, period, w.Rank)
+			if _, rerr := s.QueueReward(w.PlayerID, w.PrizeNIM, reason); rerr == nil {
+				queued++
+			} else {
+				log.Printf("[LEADERBOARD_PAYOUT] QueueReward failed player=%s period=%s rank=%d: %v",
+					w.PlayerID, period, w.Rank, rerr)
+			}
+		} else if coins := int(math.Round(w.PrizeNIM)); coins > 0 {
+			if _, cerr := s.AddNIMBalance(w.PlayerID, coins); cerr == nil {
+				queued++
+			}
 		}
 	}
 

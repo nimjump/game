@@ -22,7 +22,8 @@ enum EnemyType {
 	SLIME_BLOCK, SLIME_BLUE, SLIME_GREEN, SLIME_PURPLE, SLIME_FIRE,
 	SNAIL, WORM_GREEN, WORM_PINK, LADYBUG,
 	SPIDER, GHOST, UFO,
-	ALIEN_GREEN, ALIEN_BLUE, ALIEN_PINK, ALIEN_YELLOW
+	ALIEN_GREEN, ALIEN_BLUE, ALIEN_PINK, ALIEN_YELLOW,
+	CANDY_WORM, SLIME_SPIKE, JELLY_FISH, BAT, SAW_BLADE, LAVA_SNAKE
 }
 
 # ═══════════════════════════════════════════════════════════════════
@@ -79,6 +80,12 @@ const PLATFORM_GAP_FIX := {
 	EnemyType.ALIEN_BLUE:   0.035,
 	EnemyType.ALIEN_PINK:   0.035,
 	EnemyType.ALIEN_YELLOW: 0.035,
+	EnemyType.CANDY_WORM:   -0.016,
+	EnemyType.SLIME_SPIKE:  -0.014,
+	EnemyType.JELLY_FISH:   0.0,
+	EnemyType.BAT:          0.0,
+	EnemyType.SAW_BLADE:    -0.012,
+	EnemyType.LAVA_SNAKE:   -0.014,
 }
 
 # ── FLYMAN ───────────────────────────────────────────────────────────
@@ -175,11 +182,21 @@ var FROG_DETECT_X    : float = 0.0
 var FROG_DETECT_Y    : float = 0.0
 var FROG_JUMP_HEIGHT : float = 0.0
 var FROG_JUMP_DIST   : float = 0.0
-var _frog_jumping       := false
-var _frog_jump_cd       := 0.0
-var _frog_home_platform : Node = null
-var _frog_cur_platform  : Node = null
-var _frog_gm            : Node = null
+var _frog_jumping              := false
+var _frog_jump_cd              := 0.0
+var _frog_home_platform        : Node = null
+var _frog_cur_platform         : Node = null
+var _frog_gm                   : Node = null
+var _frog_jump_target_plat     : Node = null
+var _frog_jump_launch_plat     : Node = null
+var _frog_jump_launch_rel      : Vector2 = Vector2.ZERO
+var _frog_jump_land_rel        : Vector2 = Vector2.ZERO
+var _frog_jump_start_pos       : Vector2 = Vector2.ZERO
+var _frog_jump_land_pos        : Vector2 = Vector2.ZERO
+var _frog_jump_elapsed         := 0
+var _frog_jump_total_ticks     := 1
+var _frog_jump_arc_extra       := 0.0
+var _frog_jump_is_alien        := false
 
 # ── SLIME_FIRE ───────────────────────────────────────────────────────
 # Walks, rests, walks again; targets the player when spotted
@@ -220,6 +237,12 @@ var _spider_web_target         : Vector2 = Vector2.ZERO
 var _spider_climb_land_pos     : Vector2 = Vector2.ZERO
 var _spider_climb_time         : float = 0.0
 var _spider_climb_target_plat  : Node = null
+var _spider_launch_plat        : Node = null
+var _spider_launch_rel_offset  : Vector2 = Vector2.ZERO
+var _spider_target_rel_offset  : Vector2 = Vector2.ZERO
+var _spider_land_rel_offset    : Vector2 = Vector2.ZERO
+var _spider_climb_elapsed      := 0
+var _spider_climb_total_ticks  := 1
 
 # ── GHOST ─────────────────────────────────────────────────────────────
 # Flies left-right, chases when spotted, returns if it can't catch the player
@@ -281,6 +304,18 @@ var _alien_impact_sprite: Sprite2D = null
 const _ALIEN_LASER_TEX := preload("res://assets/particles/laser_beam.png")
 const _TEX_LASER_BURST := preload("res://assets/particles/laser_burst.png")
 const _TEX_LASER_GROUND := preload("res://assets/particles/laser_ground.png")
+const _TEX_SPARK_YELLOW := preload("res://assets/particles/lighting_yellow.png")
+const _TEX_SPARK_BLUE   := preload("res://assets/particles/lighting_blue.png")
+const _TEX_PARTICLE_ORANGE := preload("res://assets/particles/portal_orangeParticle.png")
+const _TEX_PARTICLE_YELLOW := preload("res://assets/particles/portal_yellowParticle.png")
+const _TEX_PARTICLE_PINK   := preload("res://assets/particles/particle_pink.png")
+# ── Patroller special-ability deterministic timers ───────────────────
+var _patrol_ability_cd    := 1.8
+var _patrol_ability_t     := 0.0
+var _patrol_ability_state := 0   # 0=idle/patrol, 1=telegraph/charge, 2=active burst/hop
+var _patrol_hop_y_off     := 0.0
+var _patrol_surge_mult    := 1.0
+var _patrol_fx_spr        : Sprite2D = null
 # ── Laser görsel ölçüleri (uzay biyomu) ──────────────────────────────
 # Beam inceltildi: 0.035 VW (21px) → 0.014 VW (~8px).
 const LASER_BEAM_W := 0.014
@@ -367,7 +402,7 @@ func _base_hp_for(etype: int) -> int:
 
 func _can_fly_for(etype: int) -> bool:
 	match etype:
-		EnemyType.FLYMAN, EnemyType.WINGMAN, EnemyType.CLOUD, EnemyType.BEE, EnemyType.FLY, EnemyType.LADYBUG, EnemyType.GHOST, EnemyType.UFO:
+		EnemyType.FLYMAN, EnemyType.WINGMAN, EnemyType.CLOUD, EnemyType.BEE, EnemyType.FLY, EnemyType.LADYBUG, EnemyType.GHOST, EnemyType.UFO, EnemyType.JELLY_FISH, EnemyType.BAT:
 			return true
 		_:
 			return false
@@ -403,6 +438,12 @@ func _anim_fps_for(etype: int) -> float:
 		EnemyType.ALIEN_BLUE:   return 9.0
 		EnemyType.ALIEN_PINK:   return 7.0
 		EnemyType.ALIEN_YELLOW: return 10.0
+		EnemyType.CANDY_WORM:   return 8.0
+		EnemyType.SLIME_SPIKE:  return 7.0
+		EnemyType.JELLY_FISH:   return 5.0
+		EnemyType.BAT:          return 10.0
+		EnemyType.SAW_BLADE:    return 16.0
+		EnemyType.LAVA_SNAKE:   return 7.5
 		_:                      return 8.0
 
 
@@ -904,6 +945,42 @@ func _special_setup() -> void:
 			if not _is_headless and is_instance_valid(_anim):
 				_anim.scale *= 2.25
 
+		EnemyType.CANDY_WORM:
+			if sf and sf.has_animation("walk"): _anim.play("walk")
+			elif sf: _anim.play(sf.get_animation_names()[0])
+			_start_patrol_from(global_position.x, 0.72 * GameConstants.SPEED_BUFF)
+
+		EnemyType.SLIME_SPIKE:
+			if sf and sf.has_animation("walk"): _anim.play("walk")
+			elif sf: _anim.play(sf.get_animation_names()[0])
+			_start_patrol_from(global_position.x, 0.48 * GameConstants.SPEED_BUFF)
+
+		EnemyType.JELLY_FISH:
+			can_fly = true
+			if sf and sf.has_animation("fly"): _anim.play("fly")
+			elif sf: _anim.play(sf.get_animation_names()[0])
+			_start_patrol(0.55 * GameConstants.SPEED_BUFF)
+			_start_vertical_bob(_vh * 0.024, 1.8)
+
+		EnemyType.BAT:
+			can_fly = true
+			_wingman_chasing = false
+			if sf and sf.has_animation("fly"): _anim.play("fly")
+			elif sf: _anim.play(sf.get_animation_names()[0])
+			_start_patrol(0.68 * GameConstants.SPEED_BUFF)
+			_start_vertical_bob(10.0, 2.0)
+
+		EnemyType.SAW_BLADE:
+			if sf and sf.has_animation("walk"): _anim.play("walk")
+			elif sf: _anim.play(sf.get_animation_names()[0])
+			_start_patrol(0.95 * GameConstants.SPEED_BUFF)
+
+		EnemyType.LAVA_SNAKE:
+			_mouse_chasing = false
+			if sf and sf.has_animation("walk"): _anim.play("walk")
+			elif sf: _anim.play(sf.get_animation_names()[0])
+			_start_patrol(0.75 * GameConstants.SPEED_BUFF)
+
 
 # ══════════════════════════════════════════════════════════════════════
 #  SPECIAL HIT — tüm tip çarpışmaları
@@ -1075,6 +1152,30 @@ func _special_hit(body: Node, stomped: bool, powered: bool) -> bool:
 			# Yan çarpışma: zararsız
 			return true
 
+		EnemyType.CANDY_WORM, EnemyType.LAVA_SNAKE:
+			if stomped:
+				body.velocity.y = -_vh * 0.50
+				_die()
+			elif not powered:
+				body.hit_enemy()
+			return true
+
+		EnemyType.JELLY_FISH, EnemyType.BAT:
+			if has_wings:
+				return true
+			if stomped:
+				body.velocity.y = -_vh * 0.525
+				_die()
+			elif not powered:
+				body.hit_enemy()
+			return true
+
+		EnemyType.SLIME_SPIKE, EnemyType.SAW_BLADE:
+			# Spiked crystal slime & saw blade hurt even on top stomp (Star Power still crushes in EnemyBase!)
+			if not powered:
+				body.hit_enemy()
+			return true
+
 	return false
 
 
@@ -1082,7 +1183,9 @@ func _special_hit(body: Node, stomped: bool, powered: bool) -> bool:
 #  SPECIAL PROCESS — AI dispatch
 # ══════════════════════════════════════════════════════════════════════
 func _special_process(delta: float) -> void:
-	# NOTE: headless early-return removed — AI must run identically in headless mode
+	if _frog_jumping:
+		_tick_frog_jump()
+		return
 	match enemy_type:
 		EnemyType.FLYMAN:    _flyman_ai(delta)
 		EnemyType.WINGMAN:   _wingman_ai(delta)
@@ -1099,10 +1202,7 @@ func _special_process(delta: float) -> void:
 		EnemyType.SNAIL:     _snail_ai(delta)
 		EnemyType.SLIME_BLUE, EnemyType.SLIME_GREEN, EnemyType.SLIME_PURPLE, EnemyType.SLIME_FIRE:
 			_slime_ai(delta)
-			if is_instance_valid(_platform_cs) and _platform_cs.shape:
-				var _lec : Vector2 = _platform_cs.to_global(Vector2(-_platform_cs.shape.size.x * 0.5, 0.0))
-				var _rec : Vector2 = _platform_cs.to_global(Vector2( _platform_cs.shape.size.x * 0.5, 0.0))
-				global_position.x = clampf(global_position.x, _lec.x + 1.0, _rec.x - 1.0)
+			global_position.x = _clamp_x_to_platform(global_position.x, 1.0)
 		EnemyType.WORM_GREEN, EnemyType.WORM_PINK:
 			_worm_ai(delta)
 		EnemyType.LADYBUG:
@@ -1117,9 +1217,22 @@ func _special_process(delta: float) -> void:
 		EnemyType.ALIEN_BLUE:
 			_alien_blue_ai(delta)
 		EnemyType.ALIEN_YELLOW:
-			pass  # ikinci basit alien: sadece sağ/sol patrol
+			_alien_yellow_ai(delta)
 		EnemyType.ALIEN_PINK:
 			_alien_pink_ai(delta)
+		EnemyType.CANDY_WORM:
+			_candy_worm_ai(delta)
+		EnemyType.SLIME_SPIKE:
+			_slime_spike_ai(delta)
+		EnemyType.SAW_BLADE:
+			_saw_blade_ai(delta)
+		EnemyType.JELLY_FISH:
+			pass  # smooth aerial patrol + bob
+		EnemyType.BAT:
+			_wingman_ai(delta)
+		EnemyType.LAVA_SNAKE:
+			_mouse_chasing = _ground_chase_step(_vw * 0.30, _vw * 0.32, 0.75 * GameConstants.SPEED_BUFF, _mouse_chasing)
+			global_position.x = _clamp_x_to_platform(global_position.x, 1.0)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1212,9 +1325,9 @@ func _ground_chase_step(aggro_range: float, chase_speed: float,
 	# doesn't all move in identical lockstep — see _speed_variance in EnemyBase.gd.
 	chase_speed *= _speed_variance
 	var p := _get_player()
-	# Platform edges — always valid (live → cache → viewport).
+	# Platform edges — always valid (live → cache → viewport), unified with patrol margin
 	var b : Vector2 = _get_plat_bounds()
-	var edge_margin : float = _vw * 0.04
+	var edge_margin : float = _safe_plat_margin(b.y - b.x)
 	var left_x  : float = b.x + edge_margin
 	var right_x : float = b.y - edge_margin
 
@@ -1278,16 +1391,83 @@ func _ground_chase_step(aggro_range: float, chase_speed: float,
 	return false
 
 
+# ── Visual Kenney particle burst helper for patroller special abilities ──
+func _spawn_kenney_burst(tex: Texture2D, count: int, tint: Color = Color.WHITE, spread: float = 24.0, sc: float = 0.28) -> void:
+	if _is_headless or tex == null: return
+	var parent := get_parent()
+	if not is_instance_valid(parent): return
+	for i in range(count):
+		var sp := Sprite2D.new()
+		sp.texture = tex
+		sp.modulate = tint
+		sp.scale = Vector2(sc, sc)
+		sp.z_index = 4
+		sp.global_position = global_position + Vector2(0.0, -4.0)
+		parent.add_child(sp)
+		var ang := (TAU * float(i)) / float(maxi(1, count)) + 0.35
+		var dst := sp.global_position + Vector2(cos(ang) * spread, sin(ang) * spread * 0.7 - 8.0)
+		var tw := sp.create_tween()
+		if tw:
+			tw.set_parallel(true)
+			tw.tween_property(sp, "global_position", dst, 0.36).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			tw.tween_property(sp, "scale", Vector2(sc * 0.2, sc * 0.2), 0.36)
+			tw.tween_property(sp, "modulate:a", 0.0, 0.36)
+			tw.chain().tween_callback(func():
+				if is_instance_valid(sp): sp.queue_free()
+			)
+
+
+func _ensure_patrol_fx(tex: Texture2D, tint: Color = Color.WHITE, sc: float = 0.36) -> Sprite2D:
+	if _is_headless: return null
+	if not is_instance_valid(_patrol_fx_spr):
+		_patrol_fx_spr = Sprite2D.new()
+		_patrol_fx_spr.z_index = 3
+		add_child(_patrol_fx_spr)
+	_patrol_fx_spr.texture = tex
+	_patrol_fx_spr.modulate = tint
+	_patrol_fx_spr.scale = Vector2(sc, sc)
+	return _patrol_fx_spr
+
+
 # ══════════════════════════════════════════════════════════════════════
-#  SPIKEMAN AI — patrol + chase player on the same platform (unkillable)
+#  SPIKEMAN AI — patrol + periodic telegraphed stomp-hop with dust puff
 # ══════════════════════════════════════════════════════════════════════
 func _spikeman_ai(_delta: float) -> void:
-	# User request: SPIKEMAN no longer tracks/chases the player — just patrols
-	# left/right forever. _tick_patrol() (EnemyBase.gd) already handles that
-	# movement every tick on its own, since setup() already called
-	# _start_patrol() for EnemyType.SPIKEMAN — nothing else needed here.
-	# Was: _ground_chase_step(SPIKEMAN_DETECT_X, SPIKEMAN_CHASE_SPEED, 1.0, false) — vars removed, see setup()
-	pass
+	const FIXED_DELTA := 1.0 / 60.0
+	if _patrol_ability_state == 0:
+		_patrol_ability_cd -= FIXED_DELTA
+		if _patrol_ability_cd <= 0.0:
+			_patrol_ability_state = 1
+			_patrol_ability_t = 0.28
+			_stop_patrol()
+			if not _is_headless and is_instance_valid(_anim):
+				_anim.scale = Vector2(_anim.scale.x, _anim.scale.y)
+				_anim.modulate = Color(1.25, 0.95, 0.75)
+	elif _patrol_ability_state == 1:
+		_patrol_ability_t -= FIXED_DELTA
+		if _patrol_ability_t <= 0.0:
+			_patrol_ability_state = 2
+			_patrol_ability_t = 0.44
+			_snap_disabled = true
+			_play_enemy_sfx("enemy_frog")
+			if not _is_headless and is_instance_valid(_anim):
+				_anim.modulate = Color.WHITE
+				if _anim.sprite_frames and _anim.sprite_frames.has_animation("jump"):
+					_anim.play("jump")
+	elif _patrol_ability_state == 2:
+		_patrol_ability_t -= FIXED_DELTA
+		var prog := clampf(1.0 - (_patrol_ability_t / 0.44), 0.0, 1.0)
+		var arc := GameConstants.lut_sin(prog * PI) * (_vh * 0.055)
+		global_position.y = _snap_target_y - arc
+		if _patrol_ability_t <= 0.0:
+			_patrol_ability_state = 0
+			_patrol_ability_cd = _rng_range(2.4, 3.8)
+			_snap_disabled = false
+			global_position.y = _snap_target_y
+			_spawn_kenney_burst(_TEX_SMOKE, 5, Color(1, 0.96, 0.9, 0.85), 22.0, 0.26)
+			_start_patrol_from(global_position.x, 1.0, true)
+			if not _is_headless and is_instance_valid(_anim) and _anim.sprite_frames and _anim.sprite_frames.has_animation("walk"):
+				_anim.play("walk")
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1602,13 +1782,8 @@ func _frog_jump_to_platform(target_plat: Node) -> void:
 	_frog_jumping     = true
 	_frog_jump_cd     = _rng_range(1.5, 2.6)  # slightly longer pause before next jump
 	_snap_disabled    = true
-	# Mid-air the frog is still on the OLD `_platform` (it's only reassigned in
-	# the landing callback below), and simulate_tick() clamps global_position.x
-	# to `_platform`'s bounds every tick. Without disabling that clamp here,
-	# any jump landing outside the old platform's x-range gets yanked back to
-	# that platform's edge every frame — looking like a teleport instead of an
-	# arc. Same fix the spider web-climb already uses (_xclamp_disabled).
 	_xclamp_disabled  = true
+	_stop_patrol()
 	_move_cancel()
 
 	if is_instance_valid(_anim):
@@ -1630,13 +1805,10 @@ func _frog_jump_to_platform(target_plat: Node) -> void:
 	)
 
 	# Platform top Y
-	var land_y  : float
 	var is_alien := enemy_type in [EnemyType.ALIEN_GREEN, EnemyType.ALIEN_BLUE,
 								   EnemyType.ALIEN_PINK, EnemyType.ALIEN_YELLOW]
-	# Use the same resolved gap as initial platform snapping. Previously alien
-	# landing used a hard-coded 0.09 while initial spawn used the override on
-	# top of PLATFORM_STAND_GAP, so aliens visibly changed height after a hop.
 	var y_gap: float = _platform_gap()
+	var land_y  : float
 	if ps and ps.shape:
 		land_y = target_plat.global_position.y - ps.shape.size.y * 0.5 - y_gap
 	else:
@@ -1649,35 +1821,66 @@ func _frog_jump_to_platform(target_plat: Node) -> void:
 	# Larger platform height difference = higher arc
 	var y_diff    : float   = abs(land_pos.y - from_pos.y)
 	var arc_extra : float   = clampf(y_diff * 0.5, 0.0, _vh * 0.12)
-	var peak_pos  : Vector2 = Vector2(
-		(from_pos.x + land_x) * 0.5,
-		minf(from_pos.y, land_y) + FROG_JUMP_HEIGHT - arc_extra
-	)
-	var dist_2d   : float = from_pos.distance_to(land_pos)
-	# Slightly slower overall pace (lower divisor), and a higher floor so a SHORT
-	# hop (small dist_2d) doesn't snap to a near-instant minimum — close jumps now
-	# take noticeably longer instead of looking twitchy.
-	var jump_time : float = clampf(dist_2d / (_vw * 0.46) * 1.5, 0.51, 1.17)
+	var dist_2d   : float   = from_pos.distance_to(land_pos)
+	var jump_time : float   = clampf(dist_2d / (_vw * 0.46) * 1.5, 0.51, 1.17)
 
-	_move_to(peak_pos, jump_time * 0.5, false, true)
-	_move_to(land_pos, jump_time * 0.5, true, false, false, func():
-		_frog_cur_platform = target_plat
-		_platform          = target_plat
-		_snap_disabled     = false
-		_xclamp_disabled   = false
-		_frog_jumping      = false
-		_snap_dirty        = false
-		_snap_target_y     = land_y
-		if is_instance_valid(_anim):
-			var sf := _anim.sprite_frames
-			if is_alien:
-				if sf and sf.has_animation("walk"): _anim.play("walk")
-				# resume=TRUE: indiği konumdan devam eder, patrol fazı rastgele
-				# sıfırlanıp küçük bir ışınlanma yapmaz (önceki FALSE'tu).
-				_start_patrol_from(global_position.x, ALIEN_SPEED, true)
-			elif sf and sf.has_animation("idle"):
-				_anim_play("idle")
-	)
+	_frog_jump_target_plat = target_plat
+	_frog_jump_launch_plat = _platform if is_instance_valid(_platform) else _frog_cur_platform
+	_frog_jump_launch_rel  = from_pos - _frog_jump_launch_plat.global_position if is_instance_valid(_frog_jump_launch_plat) else Vector2.ZERO
+	_frog_jump_land_rel    = land_pos - target_plat.global_position
+	_frog_jump_start_pos   = from_pos
+	_frog_jump_land_pos    = land_pos
+	_frog_jump_elapsed     = 0
+	_frog_jump_total_ticks = maxi(1, int(round(jump_time * 60.0)))
+	_frog_jump_arc_extra   = arc_extra
+	_frog_jump_is_alien    = is_alien
+
+
+func _tick_frog_jump() -> void:
+	if not _frog_jumping: return
+	_frog_jump_elapsed += 1
+	var t : float = clampf(float(_frog_jump_elapsed) / float(_frog_jump_total_ticks), 0.0, 1.0)
+
+	var cur_start : Vector2 = _frog_jump_start_pos
+	if is_instance_valid(_frog_jump_launch_plat):
+		cur_start = _frog_jump_launch_plat.global_position + _frog_jump_launch_rel
+
+	var target_plat : Node = _frog_jump_target_plat
+	var cur_land : Vector2 = _frog_jump_land_pos
+	if is_instance_valid(target_plat):
+		cur_land = target_plat.global_position + _frog_jump_land_rel
+
+	var peak_y : float = minf(cur_start.y, cur_land.y) + FROG_JUMP_HEIGHT - _frog_jump_arc_extra
+	var P0 := cur_start
+	var P2 := cur_land
+	var P1 := Vector2((P0.x + P2.x) * 0.5, peak_y)
+
+	var omt : float = 1.0 - t
+	global_position = omt * omt * P0 + 2.0 * omt * t * P1 + t * t * P2
+
+	if t >= 1.0:
+		# Exact landing on the target moving platform — zero teleportation
+		global_position = cur_land
+		_frog_jumping    = false
+		_snap_disabled   = false
+		_xclamp_disabled = false
+		_snap_dirty      = true
+		if is_instance_valid(target_plat):
+			_frog_cur_platform = target_plat
+			_platform          = target_plat
+			_platform_cs       = _get_cs_of(target_plat)
+			if target_plat.has_method("connect_enemy"):
+				target_plat.connect_enemy(self)
+		_snap_to_platform()
+		if _frog_jump_is_alien:
+			if is_instance_valid(_anim):
+				var sf1 := _anim.sprite_frames
+				if sf1 and sf1.has_animation("walk"): _anim.play("walk")
+			_start_patrol_from(global_position.x, ALIEN_SPEED, true)
+		else:
+			if is_instance_valid(_anim):
+				var sf2 := _anim.sprite_frames
+				if sf2 and sf2.has_animation("idle"): _anim_play("idle")
 
 
 # Short jump on the same platform (fallback)
@@ -1690,6 +1893,8 @@ func _frog_do_jump_same_platform(dir: float) -> void:
 	_frog_jumping  = true
 	_frog_jump_cd  = _rng_range(1.7, 3.0)  # slightly longer pause between hops
 	_snap_disabled = true
+	_xclamp_disabled = true
+	_stop_patrol()
 	_move_cancel()
 	if is_instance_valid(_anim):
 		_anim_flip(dir)
@@ -1700,21 +1905,20 @@ func _frog_do_jump_same_platform(dir: float) -> void:
 	var raw_gx   : float   = gpos.x + dir * FROG_JUMP_DIST
 	var target_x : float   = _frog_platform_clamp(raw_gx)
 	var land_pos : Vector2 = Vector2(target_x, gpos.y)
-	var peak_pos : Vector2 = Vector2((gpos.x + target_x) * 0.5, gpos.y + FROG_JUMP_HEIGHT)
 	var sp_dist  : float   = abs(target_x - gpos.x)
-	# Same fix as the cross-platform jump: lower pace + higher floor so jumping
-	# to a NEARBY spot doesn't snap to a near-instant hop.
 	var sp_time  : float   = clampf(sp_dist / (_vw * 0.46) * 1.5, 0.45, 0.825)
-	_move_to(peak_pos, sp_time * 0.5, false, true)
-	_move_to(land_pos, sp_time * 0.5, true, false, false, func():
-		_snap_disabled = false
-		_frog_jumping  = false
-		_snap_dirty    = true
-		if is_instance_valid(_anim):
-			var sf := _anim.sprite_frames
-			if sf and sf.has_animation("idle"):
-				_anim_play("idle")
-	)
+
+	var cur_plat : Node = _platform if is_instance_valid(_platform) else _frog_cur_platform
+	_frog_jump_target_plat = cur_plat
+	_frog_jump_launch_plat = cur_plat
+	_frog_jump_launch_rel  = gpos - cur_plat.global_position if is_instance_valid(cur_plat) else Vector2.ZERO
+	_frog_jump_land_rel    = land_pos - cur_plat.global_position if is_instance_valid(cur_plat) else Vector2.ZERO
+	_frog_jump_start_pos   = gpos
+	_frog_jump_land_pos    = land_pos
+	_frog_jump_elapsed     = 0
+	_frog_jump_total_ticks = maxi(1, int(round(sp_time * 60.0)))
+	_frog_jump_arc_extra   = 0.0
+	_frog_jump_is_alien    = (enemy_type >= EnemyType.ALIEN_GREEN and enemy_type <= EnemyType.ALIEN_YELLOW)
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1803,8 +2007,25 @@ func _slime_ai(_delta: float) -> void:
 	if _slime_attack_cd > 0.0: return
 	var dist_sq : float = global_position.distance_squared_to(p.global_position)
 	match enemy_type:
-		# user request: mavi slime artık efekt atmıyor, diğer slime'lar gibi
-		# sadece temasla (dokunuşla) saldırıyor — SLIME_BLUE case'i kaldırıldı.
+		EnemyType.SLIME_BLUE:
+			# Rhythmic Bubble Bounce-Hop while patrolling (Kenney blue particle splash)
+			if _patrol_ability_state == 0:
+				_patrol_ability_cd -= FIXED_DELTA
+				if _patrol_ability_cd <= 0.0:
+					_patrol_ability_state = 2
+					_patrol_ability_t = 0.38
+					_snap_disabled = true
+					_play_enemy_sfx("enemy_slime")
+					_spawn_kenney_burst(_TEX_PARTICLE_BLUE, 4, Color(0.75, 0.95, 1.0, 0.9), 20.0, 0.28)
+			elif _patrol_ability_state == 2:
+				_patrol_ability_t -= FIXED_DELTA
+				var prog := clampf(1.0 - (_patrol_ability_t / 0.38), 0.0, 1.0)
+				global_position.y = _snap_target_y - GameConstants.lut_sin(prog * PI) * (_vh * 0.036)
+				if _patrol_ability_t <= 0.0:
+					_patrol_ability_state = 0
+					_patrol_ability_cd = _rng_range(2.2, 3.6)
+					_snap_disabled = false
+					global_position.y = _snap_target_y
 		EnemyType.SLIME_GREEN:
 			var r := _vw * 0.117; if dist_sq < r * r:
 				# BUG FIX: eskiden "if not _is_headless:" ile çağrılıyordu, yani
@@ -2386,57 +2607,78 @@ func _spider_ai(_delta: float) -> void:
 	const FIXED_DELTA := 1.0 / 60.0
 
 	if _spider_web_throwing:
-		# İp henüz hedefe ulaşmadı — örümcek YERİNDE durur, sadece ip uzar.
 		_spider_web_throw_elapsed += 1
 		var tt : float = clampf(float(_spider_web_throw_elapsed) / float(_spider_web_throw_total), 0.0, 1.0)
+		# Track moving platform origins and targets dynamically
+		var cur_from : Vector2 = _spider_web_from
+		if is_instance_valid(_spider_launch_plat):
+			cur_from = _spider_launch_plat.global_position + _spider_launch_rel_offset
+			global_position = cur_from
+			_spider_web_from = cur_from
+		var cur_target : Vector2 = _spider_web_target
+		if is_instance_valid(_spider_climb_target_plat):
+			cur_target = _spider_climb_target_plat.global_position + _spider_target_rel_offset
+			_spider_web_target = cur_target
+
 		if is_instance_valid(_spider_web_line):
 			var pts0 := _spider_web_line.points
-			pts0[1] = _spider_web_from.lerp(_spider_web_target, tt)
+			pts0[0] = cur_from
+			pts0[1] = cur_from.lerp(cur_target, tt)
 			_spider_web_line.points = pts0
+
 		if tt >= 1.0:
-			# İp hedefe ulaştı — şimdi örümcek tırmanmaya (çıkmaya) başlar.
 			_spider_web_throwing = false
 			_spider_climbing     = true
-			# Climb animation starts HERE, not when the throw began — see the
-			# comment in _spider_web_jump_to for why.
+			_spider_climb_elapsed = 0
 			if is_instance_valid(_anim):
 				var sf1 := _anim.sprite_frames
 				if sf1 and sf1.has_animation("jump"): _anim_play("jump")
 				elif sf1 and sf1.has_animation("walk"): _anim_play("walk")
-			var target_plat : Node = _spider_climb_target_plat
-			_move_to(_spider_climb_land_pos, _spider_climb_time, true, true, false, func():
-				_frog_cur_platform = target_plat
-				_platform           = target_plat
-				_snap_disabled       = false
-				_xclamp_disabled     = false
-				_spider_climbing     = false
-				_snap_dirty          = true
-				if is_instance_valid(_anim):
-					var sf2 := _anim.sprite_frames
-					if sf2 and sf2.has_animation("walk"): _anim_play("walk")
-				_spider_despawn_web()
-				# resume=true: patrol fazı örümceğin İNDİĞİ konumdan başlar, ışınlanma olmaz.
-				_start_patrol_from(global_position.x, 1.4, true)
-			)
 		return
 
 	if _spider_climbing:
-		# BUG FIX: this used to write pts[1] = global_position here — the exact
-		# same index the throw phase used for the growing tip (pts[1] went
-		# from_pos -> land_pos during the throw). The instant climbing starts,
-		# global_position is still from_pos (spider hasn't moved yet), so pts[1]
-		# snapped from the fully-extended land_pos straight back to from_pos —
-		# the taut web collapsed to a zero-length (invisible) line in one frame,
-		# then visibly "re-grew" as the spider actually climbed. That looked
-		# exactly like the web vanishing and a second one being thrown.
-		# Fix: pts[1] (the target end) stays fixed at land_pos — it was already
-		# reached during the throw — and pts[0] (the launch end) now tracks the
-		# spider instead, so the rope visibly shortens from below as it climbs,
-		# with no snap/collapse.
+		_spider_climb_elapsed += 1
+		var t_climb : float = clampf(float(_spider_climb_elapsed) / float(_spider_climb_total_ticks), 0.0, 1.0)
+		var t_ease  : float = _ease_t(t_climb, true, true, false)
+
+		var cur_from : Vector2 = _spider_web_from
+		if is_instance_valid(_spider_launch_plat):
+			cur_from = _spider_launch_plat.global_position + _spider_launch_rel_offset
+
+		var target_plat : Node = _spider_climb_target_plat
+		var cur_land : Vector2 = _spider_climb_land_pos
+		var cur_web_attach : Vector2 = _spider_web_target
+		if is_instance_valid(target_plat):
+			cur_land = target_plat.global_position + _spider_land_rel_offset
+			cur_web_attach = target_plat.global_position + _spider_target_rel_offset
+
+		global_position = cur_from.lerp(cur_land, t_ease)
+
 		if is_instance_valid(_spider_web_line):
 			var pts := _spider_web_line.points
 			pts[0] = global_position
+			pts[1] = cur_web_attach
 			_spider_web_line.points = pts
+
+		if t_climb >= 1.0:
+			# Arrived cleanly on the moving platform
+			global_position = cur_land
+			_spider_climbing     = false
+			_snap_disabled       = false
+			_xclamp_disabled     = false
+			_snap_dirty          = true
+			if is_instance_valid(target_plat):
+				_frog_cur_platform   = target_plat
+				_platform            = target_plat
+				_platform_cs         = _get_cs_of(target_plat)
+				if target_plat.has_method("connect_enemy"):
+					target_plat.connect_enemy(self)
+			_snap_to_platform()
+			_spider_despawn_web()
+			if is_instance_valid(_anim):
+				var sf2 := _anim.sprite_frames
+				if sf2 and sf2.has_animation("walk"): _anim_play("walk")
+			_start_patrol_from(global_position.x, 1.4, true)
 		return
 
 	_spider_web_cd = maxf(0.0, _spider_web_cd - FIXED_DELTA)
@@ -2449,10 +2691,6 @@ func _spider_ai(_delta: float) -> void:
 		var in_reach   : bool = abs(dx) < SPIDER_DETECT_X and abs(dy) < SPIDER_DETECT_Y
 		if not same_level and in_reach:
 			var neighbors : Array = _spider_get_vertical_neighbors()
-			# Exclude the platform it just came from too, not just the current
-			# one — otherwise the next web-throw right after landing can pick
-			# the platform it left as the "new" target, looking like it
-			# immediately shoots a second web and climbs straight back down.
 			if is_instance_valid(_spider_prev_platform):
 				neighbors = neighbors.filter(func(pl): return pl != _spider_prev_platform)
 			if neighbors.size() > 0:
@@ -2461,28 +2699,20 @@ func _spider_ai(_delta: float) -> void:
 					_spider_web_jump_to(best_plat)
 					return
 
-	# Same platform as the player (or nothing reachable toward them) —
-	# fastest grounder: quicker patrol and a higher chase speed give it that
-	# "rushes at you" feel, but it's still hard-clamped on-platform.
 	_spider_burst_active = _ground_chase_step(SPIDER_AGGRO_RANGE,
 		SPIDER_BURST_SPEED, 1.6 * GameConstants.SPEED_BUFF, _spider_burst_active)
 
 
 # Shoots a single taut web thread to `target_plat` FIRST (spider stays put while
 # the thread extends), and only once the thread has fully reached the target
-# does the spider start climbing along it, landing biased toward the player's
-# current X so it actually closes the gap.
+# does the spider start climbing along it, tracking moving platforms cleanly.
 func _spider_web_jump_to(target_plat: Node) -> void:
-	# Longer cooldown (was 2.0-3.2s) — the old range meant the FULL throw+climb
-	# sequence (up to ~2.5s) could eat almost the whole cooldown, so a new
-	# web-throw could legitimately fire within a second of landing. Combined
-	# with the "don't re-target the platform just left" fix above, this gives
-	# a real, noticeable pause between web-throws instead of feeling like two
-	# webs back-to-back.
 	_spider_web_cd        = _rng_range(4.0, 6.0)
 	_spider_prev_platform = _frog_cur_platform
+	_spider_launch_plat   = _platform if is_instance_valid(_platform) else _frog_cur_platform
+	_spider_climb_target_plat = target_plat
 	_snap_disabled    = true
-	_xclamp_disabled  = true   # mid-transit — don't get yanked back to the old platform
+	_xclamp_disabled  = true
 	_stop_patrol()
 	_move_cancel()
 
@@ -2493,8 +2723,6 @@ func _spider_web_jump_to(target_plat: Node) -> void:
 	var plat_cx : float = target_plat.global_position.x
 	var margin  : float = _vw * 0.04
 
-	# Spider'ın kendi X'ine en yakın noktaya iner — dikey tırmanma hissi için.
-	# Oyuncuya doğru yatay çekilme YOK, web hep dikey/dikeye yakın kalır.
 	var land_x : float = clampf(global_position.x, plat_cx - hw + margin, plat_cx + hw - margin)
 
 	var y_gap  : float = _platform_gap()
@@ -2507,31 +2735,14 @@ func _spider_web_jump_to(target_plat: Node) -> void:
 	var from_pos : Vector2 = global_position
 	var land_pos : Vector2 = Vector2(land_x, land_y)
 	var dist     : float   = from_pos.distance_to(land_pos)
-	# Yavaş, gerçek bir tırmanma hissi — eskisinden çok daha uzun süre web üstünde kalır.
 	var climb_t  : float   = clampf(dist / (_vw * 0.22), 0.85, 2.2)
-	# İp atma (throw) süresi — tırmanmadan belirgin şekilde daha hızlı, kısa bir "fırlatma" hissi.
 	var throw_t  : float   = clampf(dist / (_vw * 1.1), 0.10, 0.28)
 
 	_spider_climb_land_pos    = land_pos
 	_spider_climb_time        = climb_t
-	_spider_climb_target_plat = target_plat
+	_spider_climb_elapsed     = 0
+	_spider_climb_total_ticks = maxi(1, int(round(climb_t * 60.0)))
 
-	# BUG FIX: the web's VISUAL endpoint used to always be `land_pos` — i.e. the
-	# spot the spider will end up STANDING on (the platform's TOP surface MINUS
-	# the stand-gap, so slightly floating above the actual sprite surface).
-	# Climbing UP to a platform ABOVE the spider had the worse version of this:
-	# the top surface is the FAR side, so the web was drawn straight through
-	# the platform's solid body to a point on the other side of it — looked
-	# like the web was thrown "to wherever it's going" instead of landing on
-	# the platform. But climbing DOWN had the same root problem too, just
-	# smaller: the stand-gap offset still left the web stopping short of the
-	# visible platform surface instead of touching it.
-	# Fix: the web's visible attach point always touches the platform's actual
-	# NEAR edge relative to the spider — bottom edge (no gap) when climbing
-	# up, top edge (no gap) when climbing down — so it visually lands ON the
-	# platform in both directions. The spider's real resting position
-	# (`land_pos`, with the stand-gap, used by _move_to below) is unchanged —
-	# it still ends up standing correctly on top, gap and all.
 	var climbing_up : bool = land_y < from_pos.y
 	var web_attach_y : float
 	if ps and ps.shape:
@@ -2541,39 +2752,22 @@ func _spider_web_jump_to(target_plat: Node) -> void:
 		web_attach_y = target_plat.global_position.y
 	var web_attach_pos : Vector2 = Vector2(land_x, web_attach_y)
 
-	# FIX: the jump/walk animation used to start here — i.e. the instant the
-	# throw begins, while the spider is still standing still and only the
-	# thread is extending (see _spider_ai's "spider stays put" comment below).
-	# A moving-looking animation playing on a stationary spider is exactly
-	# what made it look like it had already jumped to the destination
-	# platform before the web even finished traveling. Now it just faces the
-	# target (no walk/jump cycle) during the throw, and the actual climb
-	# animation only starts once climbing motion actually begins — see the
-	# tt >= 1.0 branch in _spider_ai().
+	_spider_launch_rel_offset = from_pos - _spider_launch_plat.global_position if is_instance_valid(_spider_launch_plat) else Vector2.ZERO
+	_spider_target_rel_offset = web_attach_pos - target_plat.global_position
+	_spider_land_rel_offset   = land_pos - target_plat.global_position
+
 	if is_instance_valid(_anim):
 		_anim_flip(signf(land_x - global_position.x))
 
-	# Web thread visual — a single line from launch point that extends out to
-	# the target during the throw phase, then (once climbing starts) its loose
-	# end tracks the spider as it climbs (see _spider_ai).
 	if not _is_headless:
-		# Safety: this spider should never have a leftover web line here (the
-		# throwing/climbing state guards in _spider_ai prevent re-entry while
-		# one is active), but if anything ever slips through, don't leak a
-		# second Line2D silently — instant-clear any stale one first so there
-		# is only ever one web thread per spider at a time.
 		if is_instance_valid(_spider_web_line):
 			_spider_web_line.queue_free()
 			_spider_web_line = null
 		var web_parent := get_parent()
 		if is_instance_valid(web_parent):
 			var web := Line2D.new()
-			web.width = maxf(3.0, _vw * 0.006)   # was maxf(1.5, vw*0.003) — too thin, per request
+			web.width = maxf(3.0, _vw * 0.006)
 			web.default_color = Color(0.92, 0.92, 0.95, 0.85)
-			# Was z_index=1 — platforms render at z_index=5, so the web thread was
-			# drawn BEHIND every platform it passed through, making it vanish for
-			# most of the climb (spider itself is z_index=10, so it stayed visible,
-			# making it look like the web disappeared and a second one appeared).
 			web.z_index = 6
 			web.points = PackedVector2Array([from_pos, from_pos])
 			web_parent.add_child(web)
@@ -2734,9 +2928,162 @@ func _ufo_ai(delta: float) -> void:
 
 
 func _alien_green_ai(_delta: float) -> void:
-	# Intentionally empty: patrol is driven by EnemyBase._tick_patrol().
-	# Keeping this explicit avoids accidentally adding per-tick movement here.
-	pass
+	# Anti-gravity hover pulse — periodically lifts smoothly above the platform
+	# with a Kenney yellow-green energy glow before settling back down.
+	const FIXED_DELTA := 1.0 / 60.0
+	if _patrol_ability_state == 0:
+		_patrol_ability_cd -= FIXED_DELTA
+		if _patrol_ability_cd <= 0.0:
+			_patrol_ability_state = 2
+			_patrol_ability_t = 1.35
+			_snap_disabled = true
+			_play_enemy_sfx("enemy_alien")
+			_spawn_kenney_burst(_TEX_PARTICLE_YELLOW, 5, Color(0.45, 1.0, 0.55, 0.9), 24.0, 0.25)
+	elif _patrol_ability_state == 2:
+		_patrol_ability_t -= FIXED_DELTA
+		var prog := clampf(1.0 - (_patrol_ability_t / 1.35), 0.0, 1.0)
+		var lift := GameConstants.lut_sin(prog * PI) * (_vh * 0.044)
+		global_position.y = _snap_target_y - lift
+		if not _is_headless:
+			var fx := _ensure_patrol_fx(_TEX_PARTICLE_YELLOW, Color(0.45, 1.0, 0.55, 0.78), 0.34)
+			if fx:
+				fx.visible = true
+				fx.position = Vector2(0.0, 18.0)
+				fx.rotation += 0.14
+		if _patrol_ability_t <= 0.0:
+			_patrol_ability_state = 0
+			_patrol_ability_cd = _rng_range(2.6, 4.2)
+			_snap_disabled = false
+			global_position.y = _snap_target_y
+			if is_instance_valid(_patrol_fx_spr):
+				_patrol_fx_spr.visible = false
+
+
+func _alien_yellow_ai(_delta: float) -> void:
+	# Volt Dash Surge — crackles with Kenney lighting_yellow.png then surges
+	# across the platform at 2.3x patrol speed!
+	const FIXED_DELTA := 1.0 / 60.0
+	if _patrol_ability_state == 0:
+		_patrol_ability_cd -= FIXED_DELTA
+		if _patrol_ability_cd <= 0.0:
+			_patrol_ability_state = 1
+			_patrol_ability_t = 0.40
+			_stop_patrol()
+			_play_enemy_sfx("enemy_alien")
+			if not _is_headless:
+				var fx := _ensure_patrol_fx(_TEX_SPARK_YELLOW, Color(1.0, 0.96, 0.55, 0.95), 0.38)
+				if fx:
+					fx.visible = true
+					fx.position = Vector2(0.0, -4.0)
+	elif _patrol_ability_state == 1:
+		_patrol_ability_t -= FIXED_DELTA
+		if not _is_headless and is_instance_valid(_patrol_fx_spr):
+			_patrol_fx_spr.rotation += 0.25
+		if _patrol_ability_t <= 0.0:
+			_patrol_ability_state = 2
+			_patrol_ability_t = 1.25
+			_spawn_kenney_burst(_TEX_SPARK_YELLOW, 5, Color(1.0, 0.95, 0.45), 26.0, 0.24)
+			_start_patrol_from(global_position.x, ALIEN_SPEED * 2.3, true)
+	elif _patrol_ability_state == 2:
+		_patrol_ability_t -= FIXED_DELTA
+		if not _is_headless and is_instance_valid(_patrol_fx_spr):
+			_patrol_fx_spr.rotation -= 0.20
+			_patrol_fx_spr.modulate.a = 0.72
+		if _patrol_ability_t <= 0.0:
+			_patrol_ability_state = 0
+			_patrol_ability_cd = _rng_range(2.6, 4.0)
+			if is_instance_valid(_patrol_fx_spr):
+				_patrol_fx_spr.visible = false
+			_start_patrol_from(global_position.x, ALIEN_SPEED, true)
+
+
+func _candy_worm_ai(_delta: float) -> void:
+	# Sugar Spring-Hop — periodically hops cheerfully with a pink/gold Kenney candy sparkle burst
+	const FIXED_DELTA := 1.0 / 60.0
+	if _patrol_ability_state == 0:
+		_patrol_ability_cd -= FIXED_DELTA
+		if _patrol_ability_cd <= 0.0:
+			_patrol_ability_state = 2
+			_patrol_ability_t = 0.42
+			_snap_disabled = true
+			_play_enemy_sfx("enemy_worm")
+			_spawn_kenney_burst(_TEX_PARTICLE_PINK, 4, Color(1.0, 0.80, 0.95, 0.92), 24.0, 0.28)
+			_spawn_kenney_burst(_TEX_PARTICLE_YELLOW, 3, Color(1.0, 0.95, 0.45, 0.92), 18.0, 0.22)
+	elif _patrol_ability_state == 2:
+		_patrol_ability_t -= FIXED_DELTA
+		var prog := clampf(1.0 - (_patrol_ability_t / 0.42), 0.0, 1.0)
+		global_position.y = _snap_target_y - GameConstants.lut_sin(prog * PI) * (_vh * 0.044)
+		if _patrol_ability_t <= 0.0:
+			_patrol_ability_state = 0
+			_patrol_ability_cd = _rng_range(2.0, 3.4)
+			_snap_disabled = false
+			global_position.y = _snap_target_y
+
+
+func _slime_spike_ai(_delta: float) -> void:
+	# Crystal Spike Surge — brief crouch-glow telegraph then fast spiky hop-surge
+	const FIXED_DELTA := 1.0 / 60.0
+	if _patrol_ability_state == 0:
+		_patrol_ability_cd -= FIXED_DELTA
+		if _patrol_ability_cd <= 0.0:
+			_patrol_ability_state = 1
+			_patrol_ability_t = 0.34
+			_stop_patrol()
+			if not _is_headless:
+				var fx := _ensure_patrol_fx(_TEX_SPARK_BLUE, Color(1.0, 0.60, 0.85, 0.9), 0.32)
+				if fx:
+					fx.visible = true
+					fx.position = Vector2(0.0, -6.0)
+				if is_instance_valid(_anim):
+					_anim.modulate = Color(1.25, 0.82, 1.05)
+	elif _patrol_ability_state == 1:
+		_patrol_ability_t -= FIXED_DELTA
+		if _patrol_ability_t <= 0.0:
+			_patrol_ability_state = 2
+			_patrol_ability_t = 0.48
+			_snap_disabled = true
+			_play_enemy_sfx("enemy_slime")
+			if not _is_headless and is_instance_valid(_anim):
+				_anim.modulate = Color.WHITE
+			_spawn_kenney_burst(_TEX_PARTICLE_PINK, 5, Color(1.0, 0.65, 0.90), 24.0, 0.26)
+			_start_patrol_from(global_position.x, 1.85, true)
+	elif _patrol_ability_state == 2:
+		_patrol_ability_t -= FIXED_DELTA
+		var prog := clampf(1.0 - (_patrol_ability_t / 0.48), 0.0, 1.0)
+		global_position.y = _snap_target_y - GameConstants.lut_sin(prog * PI) * (_vh * 0.048)
+		if _patrol_ability_t <= 0.0:
+			_patrol_ability_state = 0
+			_patrol_ability_cd = _rng_range(2.4, 3.8)
+			_snap_disabled = false
+			global_position.y = _snap_target_y
+			if is_instance_valid(_patrol_fx_spr):
+				_patrol_fx_spr.visible = false
+			_start_patrol_from(global_position.x, 0.95, true)
+
+
+func _saw_blade_ai(_delta: float) -> void:
+	# Overdrive Spin Rev — revs up patrol speed + spins faster with orange Kenney sparks
+	const FIXED_DELTA := 1.0 / 60.0
+	if _patrol_ability_state == 0:
+		_patrol_ability_cd -= FIXED_DELTA
+		if _patrol_ability_cd <= 0.0:
+			_patrol_ability_state = 2
+			_patrol_ability_t = 1.55
+			_play_enemy_sfx("enemy_spider")
+			_spawn_kenney_burst(_TEX_PARTICLE_ORANGE, 6, Color(1.0, 0.72, 0.30), 26.0, 0.28)
+			_start_patrol_from(global_position.x, 2.2, true)
+			if not _is_headless and is_instance_valid(_anim):
+				_anim.speed_scale = 2.6
+				_anim.modulate = Color(1.20, 0.96, 0.84)
+	elif _patrol_ability_state == 2:
+		_patrol_ability_t -= FIXED_DELTA
+		if _patrol_ability_t <= 0.0:
+			_patrol_ability_state = 0
+			_patrol_ability_cd = _rng_range(2.2, 3.5)
+			_start_patrol_from(global_position.x, 1.05, true)
+			if not _is_headless and is_instance_valid(_anim):
+				_anim.speed_scale = 1.0
+				_anim.modulate = Color.WHITE
 
 
 func _alien_blue_ai(_delta: float) -> void:
@@ -2807,24 +3154,27 @@ func _alien_pink_ai(_delta: float) -> void:
 	_alien_laser_timer = 2.0
 	_alien_laser_hit = false
 	_stop_patrol()
-	# Namlu: göğüs/silah hizası — merkezin biraz altı. Nişan da namludan alınır,
-	# böylece beam görsel çıkış noktasıyla aynı doğrultuda gider.
-	var muzzle: Vector2 = global_position + Vector2(0.0, _vw * ALIEN_MUZZLE_DOWN_VW)
 	var player: Node = _get_player()
+	var base_muzzle: Vector2 = global_position + Vector2(0.0, _vw * ALIEN_MUZZLE_DOWN_VW)
 	var direction := Vector2.UP
 	if is_instance_valid(player):
-		direction = (player.global_position - muzzle).normalized()
+		direction = (player.global_position - base_muzzle).normalized()
 	# Only the upper 180-degree arc is allowed. If the player is below,
 	# choose the nearest upward direction instead of firing downward.
 	if direction.y > 0.0:
 		direction.y = -0.05
 		direction = direction.normalized()
+	# Face the EXACT horizontal direction the laser fires (alien sprite natively faces right)
+	if not _is_headless and is_instance_valid(_anim):
+		if absf(direction.x) > 0.02:
+			_anim.flip_h = (direction.x < 0.0)
+	var muzzle_side: float = signf(direction.x) * (_vw * 0.020) if absf(direction.x) > 0.05 else 0.0
+	var muzzle: Vector2 = base_muzzle + Vector2(muzzle_side, 0.0)
 	_alien_laser_start = muzzle
 	_alien_laser_end = muzzle + direction * (_vw * 0.30)
+	_play_enemy_sfx("laser_shot")
 	if not _is_headless:
 		_alien_laser_sprite = _ensure_laser_child(_alien_laser_sprite, _ALIEN_LASER_TEX, 6)
-		# Görsel beam vuruş segmentinden iki uçta da SINK kadar uzundur —
-		# uçlar burst çekirdeklerinin içinde gömülü kalır (vuruş aynı).
 		var beam_a: Vector2 = _alien_laser_start - direction * ALIEN_BEAM_SINK
 		var beam_b: Vector2 = _alien_laser_end + direction * ALIEN_BEAM_SINK
 		_alien_laser_sprite.global_position = (beam_a + beam_b) * 0.5
@@ -2832,14 +3182,12 @@ func _alien_pink_ai(_delta: float) -> void:
 		_alien_laser_sprite.scale = Vector2((_vw * LASER_BEAM_W) / 38.0, ((_vw * 0.30) + ALIEN_BEAM_SINK * 2.0) / 100.0)
 		_alien_laser_sprite.visible = true
 		_alien_laser_sprite.modulate = Color(1, 1, 1, 1)
-		# Namlu parlaması — beam'in alien'den çıktığı noktayı net gösterir.
 		_alien_muzzle_sprite = _ensure_laser_child(_alien_muzzle_sprite, _TEX_LASER_BURST, 7)
 		_alien_muzzle_sprite.global_position = _alien_laser_start
 		var mms: float = (_vw * ALIEN_MUZZLE_SIZE_VW) / 188.0
 		_alien_muzzle_sprite.scale = Vector2(mms, mms)
 		_alien_muzzle_sprite.visible = true
 		_alien_muzzle_sprite.modulate = Color(1, 1, 1, 1)
-		# Uç impact'i — beam'in bittiği noktada patlama parlaması.
 		_alien_impact_sprite = _ensure_laser_child(_alien_impact_sprite, _TEX_LASER_BURST, 7)
 		_alien_impact_sprite.global_position = _alien_laser_end
 		var ims: float = (_vw * ALIEN_IMPACT_SIZE_VW) / 188.0

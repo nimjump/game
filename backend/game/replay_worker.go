@@ -46,6 +46,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -56,6 +57,8 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+var errGodotBinaryNotFound = errors.New("godot binary not found")
 
 // ── Tipler ────────────────────────────────────────────────────────────────────
 
@@ -79,11 +82,13 @@ type godotWorker struct {
 }
 
 type workerPool struct {
-	mu      sync.Mutex
-	workers []*godotWorker
-	jobCh   chan workerPoolJob
-	size    int
-	jobDir  string // dir for job/result files
+	mu             sync.Mutex
+	workers        []*godotWorker
+	jobCh          chan workerPoolJob
+	size           int
+	jobDir         string // dir for job/result files
+	workersStarted bool
+	wakeCh         chan struct{}
 }
 
 type workerPoolJob struct {
@@ -188,6 +193,31 @@ func workerCount() int {
 	return 2
 }
 
+func (p *workerPool) startWorkersLocked() {
+	if p.workersStarted {
+		return
+	}
+	p.workersStarted = true
+	for _, w := range p.workers {
+		go p.runWorker(w)
+	}
+	go p.dailyRestart()
+}
+
+func (p *workerPool) waitForWake() {
+	p.mu.Lock()
+	ch := p.wakeCh
+	p.mu.Unlock()
+	<-ch
+}
+
+func (p *workerPool) wakeWorkersLocked() {
+	if p.wakeCh != nil {
+		close(p.wakeCh)
+	}
+	p.wakeCh = make(chan struct{})
+}
+
 // GetWorkerPool — singleton, ilk çağrıda başlatılır (main.go'dan warmup çağrısı yapılıyor)
 func GetWorkerPool() *workerPool {
 	_poolOnce.Do(func() {
@@ -197,16 +227,21 @@ func GetWorkerPool() *workerPool {
 			size:   size,
 			jobCh:  make(chan workerPoolJob, size*8),
 			jobDir: jobDir,
+			wakeCh: make(chan struct{}),
 		}
 		p.workers = make([]*godotWorker, size)
 		for i := 0; i < size; i++ {
-			w := &godotWorker{id: i + 1}
-			p.workers[i] = w
-			go p.runWorker(w)
+			p.workers[i] = &godotWorker{id: i + 1}
 		}
-		go p.dailyRestart()
+		if godotBinary() != "" {
+			p.mu.Lock()
+			p.startWorkersLocked()
+			p.mu.Unlock()
+			log.Printf("[WORKER_POOL] started size=%d job_dir=%s", size, jobDir)
+		} else {
+			log.Printf("[WORKER_POOL] standby size=%d job_dir=%s — headless godot binary not configured", size, jobDir)
+		}
 		_pool = p
-		log.Printf("[WORKER_POOL] started size=%d job_dir=%s", size, jobDir)
 	})
 	return _pool
 }
@@ -223,6 +258,9 @@ func nextJobID(seed int64) string {
 
 // SimulateReplayFast — persistent worker pool kullanır, SimulateReplay ile aynı imza
 func SimulateReplayFast(replayLogB64 string, seed int64, charIdx int, gyroActive bool, timeoutSec int, playerSeedOpt ...int64) (*GodotReplayResult, error) {
+	if godotBinary() == "" {
+		return nil, errGodotBinaryNotFound
+	}
 	var playerSeed int64
 	if len(playerSeedOpt) > 0 {
 		playerSeed = playerSeedOpt[0]
@@ -370,6 +408,12 @@ func WorkerPoolStatus() map[string]interface{} {
 func (p *workerPool) runWorker(w *godotWorker) {
 	for {
 		if err := p.startProcess(w); err != nil {
+			if errors.Is(err, errGodotBinaryNotFound) {
+				// Stay quietly in standby until RestartAllWorkers wakes us after
+				// an operator installs/uploads a replay binary.
+				p.waitForWake()
+				continue
+			}
 			log.Printf("[WORKER#%d] start failed: %v — retry in 5s", w.id, err)
 			time.Sleep(5 * time.Second)
 			continue
@@ -388,7 +432,7 @@ func (p *workerPool) runWorker(w *godotWorker) {
 func (p *workerPool) startProcess(w *godotWorker) error {
 	bin := godotBinary()
 	if bin == "" {
-		return fmt.Errorf("godot binary not found")
+		return errGodotBinaryNotFound
 	}
 
 	crashDir := filepath.Join(os.TempDir(), fmt.Sprintf("godot_wkr_%d_%d", w.id, time.Now().UnixNano()))
@@ -609,7 +653,17 @@ func RestartAllWorkers() {
 	p := GetWorkerPool()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if godotBinary() == "" {
+		log.Printf("[WORKER_POOL] restart requested — still in standby (no replay binary installed)")
+		return
+	}
+	if !p.workersStarted {
+		log.Printf("[WORKER_POOL] replay binary detected — starting %d workers", p.size)
+		p.startWorkersLocked()
+		return
+	}
 	log.Printf("[WORKER_POOL] restart requested (new replay binary uploaded)")
+	p.wakeWorkersLocked()
 	for _, w := range p.workers {
 		p.killWorker(w)
 		time.Sleep(1 * time.Second)

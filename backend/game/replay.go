@@ -41,9 +41,10 @@ type GodotReplayResult struct {
 	QuestEnemyTypes    int  `json:"enemy_types"`  // distinct enemy types killed
 	QuestComboMax      int  `json:"combo_max"`    // highest kill combo
 	QuestNoHitMax      int  `json:"nohit_max"`    // best no-damage platform streak
-	QuestKillsNoDmg    int  `json:"kills_no_dmg"` // kills while no damage taken
-	QuestHighestY      int  `json:"highest_y"`    // max altitude (game units)
-	QuestHasResult     bool `json:"quest_has_result"` // true if [QUEST_RESULT] line was parsed
+	QuestKillsNoDmg     int  `json:"kills_no_dmg"` // kills while no damage taken
+	QuestHighestY       int  `json:"highest_y"`    // max altitude (game units)
+	QuestBossesDefeated int  `json:"bosses_defeated"`
+	QuestHasResult      bool `json:"quest_has_result"` // true if [QUEST_RESULT] line was parsed
 
 	// Checkpoints — diagnostic-only checkpoint log the headless server wrote
 	// into the --out JSON (see GameManager.gd _ckpt_log / Main.gd
@@ -55,8 +56,9 @@ type GodotReplayResult struct {
 
 // replayBinaryPath — cikartilmis binary yolunu onbellekte tutar
 var (
-	_cachedBin     string
-	_cachedBinOnce sync.Once
+	_cachedBinMu       sync.Mutex
+	_cachedBin         string
+	_cachedBinResolved bool
 )
 
 // ── Paralel replay worker pool ────────────────────────────────────────────────
@@ -137,8 +139,10 @@ func lineBufferedCommand(bin string, args ...string) *exec.Cmd {
 // replay.exe via the admin panel, then RestartAllWorkers() so the
 // persistent worker pool actually picks it up.
 func ResetBinaryCache() {
+	_cachedBinMu.Lock()
 	_cachedBin = ""
-	_cachedBinOnce = sync.Once{}
+	_cachedBinResolved = false
+	_cachedBinMu.Unlock()
 }
 
 // servergamesDir — replay binary + replay.zip klasoru.
@@ -288,65 +292,69 @@ func godotBinary() string {
 		return env
 	}
 
-	_cachedBinOnce.Do(func() {
-		sgDir := servergamesDir()
+	_cachedBinMu.Lock()
+	defer _cachedBinMu.Unlock()
+	if _cachedBinResolved {
+		return _cachedBin
+	}
+	_cachedBinResolved = true
 
-		// Try every known binary name in order — works on both Windows and Linux
-		// without caring which OS we are on. .exe is ignored by the kernel on Linux,
-		// but os.Stat will find it and exec.Command will fail gracefully.
-		// We validate by actually running --version below.
-		candidates := []string{
-			filepath.Join(sgDir, "replay.exe"),   // Windows (Godot export)
-			filepath.Join(sgDir, "replay"),        // Linux (extracted or placed manually)
-			filepath.Join(sgDir, "godot.exe"),
-			filepath.Join(sgDir, "godot"),
+	sgDir := servergamesDir()
+
+	// Try every known binary name in order — works on both Windows and Linux
+	// without caring which OS we are on. .exe is ignored by the kernel on Linux,
+	// but os.Stat will find it and exec.Command will fail gracefully.
+	// We validate by actually running --version below.
+	candidates := []string{
+		filepath.Join(sgDir, "replay.exe"), // Windows (Godot export)
+		filepath.Join(sgDir, "replay"),     // Linux (extracted or placed manually)
+		filepath.Join(sgDir, "godot.exe"),
+		filepath.Join(sgDir, "godot"),
+	}
+
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err != nil {
+			continue // file does not exist
 		}
-
-		for _, c := range candidates {
-			if _, err := os.Stat(c); err != nil {
-				continue // file does not exist
-			}
-			// On Linux, skip .exe files — they can't execute
-			if runtime.GOOS != "windows" && strings.HasSuffix(c, ".exe") {
-				log.Printf("[REPLAY] skipping .exe on linux: %s", c)
-				continue
-			}
-			// THIS is the branch that actually runs for an already-extracted
-			// "replay" binary on every subsequent backend restart (the
-			// extractLinuxBinary() path below is only reached the very
-			// first time, before "replay"/"replay.pck" exist). Without this
-			// re-chmod, files left over from a run before these umask fixes
-			// existed would keep their old overly-restrictive permissions
-			// forever, breaking the Godot worker on every subsequent start.
-			if filepath.Base(c) == "replay" {
-				ensureReadableBySGDirUser(sgDir, c, filepath.Join(sgDir, "replay.pck"))
-			}
-			_cachedBin = c
-			log.Printf("[REPLAY] binary found: %s (os=%s)", c, runtime.GOOS)
-			return
+		// On Linux, skip .exe files — they can't execute
+		if runtime.GOOS != "windows" && strings.HasSuffix(c, ".exe") {
+			log.Printf("[REPLAY] skipping .exe on linux: %s", c)
+			continue
 		}
-
-		// Linux only: try extracting from replay.zip (may contain a linux build)
-		if runtime.GOOS != "windows" {
-			if path, err := extractLinuxBinary(sgDir); err == nil {
-				_cachedBin = path
-				log.Printf("[REPLAY] Linux binary extracted from zip: %s", path)
-				return
-			}
+		// THIS is the branch that actually runs for an already-extracted
+		// "replay" binary on every subsequent backend restart (the
+		// extractLinuxBinary() path below is only reached the very
+		// first time, before "replay"/"replay.pck" exist). Without this
+		// re-chmod, files left over from a run before these umask fixes
+		// existed would keep their old overly-restrictive permissions
+		// forever, breaking the Godot worker on every subsequent start.
+		if filepath.Base(c) == "replay" {
+			ensureReadableBySGDirUser(sgDir, c, filepath.Join(sgDir, "replay.pck"))
 		}
+		_cachedBin = c
+		log.Printf("[REPLAY] binary found: %s (os=%s)", c, runtime.GOOS)
+		return _cachedBin
+	}
 
-		// Last resort: system PATH
-		for _, name := range []string{"godot4", "godot", "Godot"} {
-			if path, err := exec.LookPath(name); err == nil {
-				_cachedBin = path
-				log.Printf("[REPLAY] binary found in PATH: %s", path)
-				return
-			}
+	// Linux only: try extracting from replay.zip (may contain a linux build)
+	if runtime.GOOS != "windows" {
+		if path, err := extractLinuxBinary(sgDir); err == nil {
+			_cachedBin = path
+			log.Printf("[REPLAY] Linux binary extracted from zip: %s", path)
+			return _cachedBin
 		}
+	}
 
-		log.Printf("[REPLAY] WARNING: no binary found in servergames/ or PATH. Set GODOT_BIN env.")
-	})
+	// Last resort: system PATH
+	for _, name := range []string{"godot4", "godot", "Godot"} {
+		if path, err := exec.LookPath(name); err == nil {
+			_cachedBin = path
+			log.Printf("[REPLAY] binary found in PATH: %s", path)
+			return _cachedBin
+		}
+	}
 
+	log.Printf("[REPLAY] headless replay binary not configured (set GODOT_BIN or place binary in servergames/ to enable)")
 	return _cachedBin
 }
 
@@ -401,8 +409,7 @@ func (m *HealthMonitor) check() {
 func (m *HealthMonitor) resetCache() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_cachedBin = ""
-	_cachedBinOnce = sync.Once{}
+	ResetBinaryCache()
 }
 
 // ReplayBinaryStatus — health status for admin
@@ -466,12 +473,17 @@ func SimulateReplay(replayLogB64 string, seed int64, charIdx int, gyroActive boo
 		return nil, fmt.Errorf("replay log decode error: %w", err)
 	}
 
-	// RLE decode: count each byte as that many ticks (0xFF = 3-byte delta marker, skip)
+	// RLE decode: count each byte as that many ticks (0xFF = 3-byte delta marker,
+	// 0x03 = boss fire marker, 0x07 = ad-revive marker — all zero-tick control bytes).
 	var rleDecodedTicks int
 	for i := 0; i < len(raw); {
 		b := raw[i]
 		if b == 0xFF {
 			i += 3
+			continue
+		}
+		if b == 0x03 || b == 0x07 {
+			i++
 			continue
 		}
 		cnt := (int(b) >> 2) & 0x3F

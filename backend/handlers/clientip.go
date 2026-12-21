@@ -168,14 +168,20 @@ func realClientIP(ctx *fasthttp.RequestCtx) string {
 	// process able to connect at all is cloudflared itself.
 	if isCloudflareIP(peer) || peer.IsLoopback() {
 		if cf := strings.TrimSpace(string(ctx.Request.Header.Peek("CF-Connecting-IP"))); cf != "" {
-			return cf
+			if parsed := net.ParseIP(cf); parsed != nil {
+				return parsed.String()
+			}
 		}
 		if xff := strings.TrimSpace(string(ctx.Request.Header.Peek("X-Forwarded-For"))); xff != "" {
-			// First entry = original client (proxies append, don't prepend)
-			if idx := strings.Index(xff, ","); idx >= 0 {
-				return strings.TrimSpace(xff[:idx])
+			// Reverse proxies append the connecting client IP on the right;
+			// scan right-to-left so client-prepended headers cannot spoof buckets.
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if parsed := net.ParseIP(cand); parsed != nil {
+					return parsed.String()
+				}
 			}
-			return xff
 		}
 	}
 

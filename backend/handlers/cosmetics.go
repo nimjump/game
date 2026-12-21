@@ -1,11 +1,14 @@
 package handlers
 
-// cosmetics.go — Karakter özelleştirme (şapka/gözlük/kıyafet/ayakkabı) HTTP handler'ları.
+// cosmetics.go — Hero inventory, treasure chests & cosmetics HTTP handlers.
 //
-// Endpoint'ler:
-//   GET  /backend/cosmetics/catalog  → tüm satılan item'lar + bu oyuncunun sahip/giydiği
-//   POST /backend/cosmetics/buy      → {item_id, tx_hash} — NIM ödemesini doğrula, aç
-//   POST /backend/cosmetics/equip    → {slot, item_id} — item_id="" ise çıkar
+// Endpoints:
+//   GET  /backend/inventory          -> characters + cosmetics catalog + player profile
+//   POST /backend/chests/open        -> open 1 treasure chest -> shard drop + updated profile
+//   POST /backend/character/select   -> {char_idx} -> equip unlocked hero
+//   GET  /backend/cosmetics/catalog  -> full catalog + owned + equipped + profile
+//   POST /backend/cosmetics/buy      -> {item_id, tx_hash}
+//   POST /backend/cosmetics/equip    -> {slot, item_id}
 
 import (
 	"encoding/json"
@@ -15,71 +18,152 @@ import (
 	"nimjump-backend/game"
 )
 
-// itemOut — catalog item plus the exact pay_memo the client must send with
-// its payment for THIS player. Computed server-side (same helper the buy
-// verification uses) so the client never has to construct/guess the memo
-// string itself — same pattern as VS room's pay_to/pay_memo on the room object.
 type itemOut struct {
 	ID       string  `json:"id"`
 	Name     string  `json:"name"`
 	Slot     string  `json:"slot"`
+	Rarity   string  `json:"rarity"`
 	PriceNIM float64 `json:"price_nim"`
 	PayMemo  string  `json:"pay_memo"`
 }
 
-// GET /backend/cosmetics/catalog
-func (s *Server) handleCosmeticsCatalog(ctx *fasthttp.RequestCtx) {
-	playerID := s.tokenPlayerID(ctx)
-	if playerID == "" {
-		writeErr(ctx, 401, "auth_required")
-		return
+// BuildClientProfile builds the unified player profile object expected by
+// Main.gd (_apply_server_profile) and CustomizePanel.gd (apply_profile).
+func (s *Server) BuildClientProfile(playerID string) map[string]any {
+	inv, _ := s.Store.GetOrInitInventory(playerID)
+	nick := ""
+	if pn, err := s.Store.GetNickname(playerID); err == nil && pn != nil && pn.Nickname != "" {
+		nick = pn.Nickname
 	}
-	pc := s.Store.GetCosmetics(playerID)
-	cfg := s.Store.GetNimiqConfig()
+	isNimiqPay := s.Store.IsNimiqPayPlayer(playerID)
+	mode := "store"
+	if isNimiqPay {
+		mode = "nimiq_pay"
+	}
+	out := map[string]any{
+		"address":         playerID,
+		"player_id":       playerID,
+		"nickname":        nick,
+		"mode":            mode,
+		"coins":           inv.NIMBalance,
+		"unlocked_chars":  inv.UnlockedChars,
+		"selected_char":   inv.SelectedChar,
+		"owned_cosmetics": inv.OwnedCosmetics,
+		"shards":          inv.Shards,
+		"equipped":        inv.Equipped,
+		"chests":          inv.Chests,
+		"nim_balance":     inv.NIMBalance,
+	}
+	return out
+}
 
+func buildCatalogOut(playerID string) []itemOut {
 	out := make([]itemOut, 0, len(game.CosmeticCatalog))
 	for _, item := range game.CosmeticCatalog {
 		out = append(out, itemOut{
 			ID:       item.ID,
 			Name:     item.Name,
 			Slot:     item.Slot,
+			Rarity:   item.Rarity,
 			PriceNIM: item.PriceNIM,
 			PayMemo:  game.CosmeticMemo(item.ID, playerID),
 		})
 	}
+	return out
+}
 
+// GET /backend/inventory
+func (s *Server) handleInventory(ctx *fasthttp.RequestCtx) {
+	playerID := s.tokenPlayerID(ctx)
+	if playerID == "" {
+		writeErr(ctx, 401, "auth_required")
+		return
+	}
 	writeJSON(ctx, 200, map[string]any{
-		"catalog":  out,
-		"pay_to":   cfg.WalletAddress,
-		"owned":    pc.Owned,
-		"equipped": pc.Equipped,
+		"ok":         true,
+		"characters": game.HeroCatalog,
+		"cosmetics":  buildCatalogOut(playerID),
+		"profile":    s.BuildClientProfile(playerID),
 	})
 }
 
-// POST /backend/cosmetics/buy  {"item_id": "...", "tx_hash": "..."}
-func (s *Server) handleCosmeticsBuy(ctx *fasthttp.RequestCtx) {
+// POST /backend/chests/open
+func (s *Server) handleChestsOpen(ctx *fasthttp.RequestCtx) {
+	playerID := s.tokenPlayerID(ctx)
+	if playerID == "" {
+		writeErr(ctx, 401, "auth_required")
+		return
+	}
+	reward, _, err := s.Store.OpenChest(playerID)
+	if err != nil {
+		if err.Error() == "no_chests_available" {
+			writeErr(ctx, 400, "no_chests_available")
+			return
+		}
+		writeErr(ctx, 500, err.Error())
+		return
+	}
+	writeJSON(ctx, 200, map[string]any{
+		"ok":      true,
+		"reward":  reward,
+		"profile": s.BuildClientProfile(playerID),
+	})
+}
+
+// POST /backend/store/buy-chest — spends 100 Game Coins for 1 Treasure Chest.
+func (s *Server) handleStoreBuyChest(ctx *fasthttp.RequestCtx) {
+	playerID := s.tokenPlayerID(ctx)
+	if playerID == "" {
+		writeErr(ctx, 401, "auth_required")
+		return
+	}
+	_, err := s.Store.SpendCoinsAndAddChest(playerID, game.StoreChestCost, 1)
+	if err != nil {
+		if err.Error() == "insufficient_coins" {
+			writeErr(ctx, 400, "insufficient_coins")
+			return
+		}
+		writeErr(ctx, 400, err.Error())
+		return
+	}
+	writeJSON(ctx, 200, map[string]any{
+		"ok":         true,
+		"chest_cost": game.StoreChestCost,
+		"profile":    s.BuildClientProfile(playerID),
+	})
+}
+
+// POST /backend/character/select {"char_idx": 0}
+func (s *Server) handleCharacterSelect(ctx *fasthttp.RequestCtx) {
 	playerID := s.tokenPlayerID(ctx)
 	if playerID == "" {
 		writeErr(ctx, 401, "auth_required")
 		return
 	}
 	var req struct {
-		ItemID string `json:"item_id"`
-		TxHash string `json:"tx_hash"`
+		CharIdx int `json:"char_idx"`
 	}
-	if err := json.Unmarshal(ctx.PostBody(), &req); err != nil || req.ItemID == "" || req.TxHash == "" {
-		writeErr(ctx, 400, "missing_fields")
+	if err := json.Unmarshal(ctx.PostBody(), &req); err != nil {
+		writeErr(ctx, 400, "bad_json")
 		return
 	}
-	pc, err := s.Store.ConfirmCosmeticPurchase(playerID, req.ItemID, req.TxHash)
+	inv, err := s.Store.SelectCharacter(playerID, req.CharIdx)
 	if err != nil {
+		if err.Error() == "character_locked" {
+			writeErr(ctx, 403, "character_locked")
+			return
+		}
 		writeErr(ctx, 400, err.Error())
 		return
 	}
-	writeJSON(ctx, 200, map[string]any{"ok": true, "owned": pc.Owned, "equipped": pc.Equipped})
+	writeJSON(ctx, 200, map[string]any{
+		"ok":            true,
+		"selected_char": inv.SelectedChar,
+		"profile":       s.BuildClientProfile(playerID),
+	})
 }
 
-// POST /backend/cosmetics/equip  {"slot": "hat", "item_id": "hat_red_cap"}  (item_id="" → unequip)
+// POST /backend/cosmetics/equip  {"slot": "hat", "item_id": "hat_crown"}  (item_id="" -> unequip)
 func (s *Server) handleCosmeticsEquip(ctx *fasthttp.RequestCtx) {
 	playerID := s.tokenPlayerID(ctx)
 	if playerID == "" {
@@ -99,5 +183,10 @@ func (s *Server) handleCosmeticsEquip(ctx *fasthttp.RequestCtx) {
 		writeErr(ctx, 400, err.Error())
 		return
 	}
-	writeJSON(ctx, 200, map[string]any{"ok": true, "owned": pc.Owned, "equipped": pc.Equipped})
+	writeJSON(ctx, 200, map[string]any{
+		"ok":       true,
+		"owned":    pc.Owned,
+		"equipped": pc.Equipped,
+		"profile":  s.BuildClientProfile(playerID),
+	})
 }

@@ -998,6 +998,7 @@
     window._showNimiqInstallPopup = showInstallPopup;
 
     function showBanner() {
+      return;
       if (insideNimiqPay()) return;
       var banner=document.createElement('div');
       banner.id='nq-banner';
@@ -1045,7 +1046,7 @@
     // popup) so a player without the app doesn't just see a popup that
     // silently never resolves.
     function hasForwardableParams() {
-      try { return window.location.search.length > 1; } catch(e) { return false; }
+      return false;
     }
     function showAutoRedirectPopup() {
       if (document.getElementById('nq-auto-redirect')) return;
@@ -1502,6 +1503,7 @@
 
   function _flush() {
     if (!_queue.length) return;
+    if (/localhost|127\.0\.0\.1/.test(_BACKEND)) { _queue.length = 0; return; }
     var batch = _queue.splice(0, 30);
     var payload = Object.assign({ entries: batch }, _deviceMeta());
     var headers = { 'Content-Type': 'application/json' };

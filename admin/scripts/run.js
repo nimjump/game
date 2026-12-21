@@ -22,6 +22,9 @@ const nextBin = require.resolve("next/dist/bin/next");
 // devtools/start-dev-tunnels.js (which sets this itself for its own spawned
 // npm processes).
 process.env.NEXT_TELEMETRY_DISABLED = "1";
+if (mode === "build" || mode === "start") {
+  process.env.NODE_ENV = "production";
+}
 
 // "build" takes no -p (dev/start serve; build just compiles).
 const nextArgs = mode === "build" ? [nextBin, "build"] : [nextBin, mode, "-p", port];

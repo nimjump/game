@@ -1579,6 +1579,7 @@ static func _make_nim_icon(size: int) -> TextureRect:
 	tr.texture = load("res://assets/items/nimiq_hexagon_item.png") as Texture2D
 	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	tr.expand_mode  = TextureRect.EXPAND_IGNORE_SIZE
+	tr.texture_filter = Control.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	tr.custom_minimum_size = Vector2(size, size)
 	tr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	return tr

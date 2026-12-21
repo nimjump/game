@@ -32,6 +32,8 @@ export default function SystemTab() {
   const [clearing, setClearing] = useState(false);
   const [capInput, setCapInput] = useState("100");
   const [coinRateInput, setCoinRateInput] = useState("1");
+  const [bossKillInput, setBossKillInput] = useState("5");
+  const [bossBountyInput, setBossBountyInput] = useState("35");
   const [vsFeeInput, setVsFeeInput] = useState("5");
   const [scoreTolInput, setScoreTolInput] = useState("0");
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -194,6 +196,8 @@ export default function SystemTab() {
       setCfg(c);
       setCapInput(String(c.daily_earn_cap_nim && c.daily_earn_cap_nim > 0 ? c.daily_earn_cap_nim : 100));
       setCoinRateInput(String(c.coin_nim_rate && c.coin_nim_rate > 0 ? c.coin_nim_rate : 1));
+      setBossKillInput(String(c.boss_kill_reward_nim != null ? c.boss_kill_reward_nim : (c.boss_kill_default_reward_nim ?? 5)));
+      setBossBountyInput(String(c.boss_bounty_reward_nim != null ? c.boss_bounty_reward_nim : (c.boss_bounty_default_reward_nim ?? 35)));
       setVsFeeInput(String(c.vs_fee_percent != null ? c.vs_fee_percent : 5));
       setScoreTolInput(String(c.score_mismatch_tolerance_percent != null ? c.score_mismatch_tolerance_percent : 0));
       setBinary(b);
@@ -227,6 +231,36 @@ export default function SystemTab() {
     try {
       const updated = await saveAppConfig({ coin_nim_rate: n });
       setCfg(updated);
+    } catch (e) {
+      alert("Error: " + String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveBossKillReward(overrideVal?: number) {
+    const n = overrideVal != null ? overrideVal : parseFloat(bossKillInput);
+    if (!Number.isFinite(n) || n < 0) { alert("Boss kill drop (NIM) must be a number ≥ 0."); return; }
+    setSaving(true);
+    try {
+      const updated = await saveAppConfig({ boss_kill_reward_nim: n });
+      setCfg(updated);
+      setBossKillInput(String(updated.boss_kill_reward_nim ?? n));
+    } catch (e) {
+      alert("Error: " + String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveBossBountyReward(overrideVal?: number) {
+    const n = overrideVal != null ? overrideVal : parseFloat(bossBountyInput);
+    if (!Number.isFinite(n) || n < 0) { alert("Boss Bounty reward (NIM) must be a number ≥ 0."); return; }
+    setSaving(true);
+    try {
+      const updated = await saveAppConfig({ boss_bounty_reward_nim: n });
+      setCfg(updated);
+      setBossBountyInput(String(updated.boss_bounty_reward_nim ?? n));
     } catch (e) {
       alert("Error: " + String(e));
     } finally {
@@ -422,6 +456,28 @@ export default function SystemTab() {
             </span>
           </div>
 
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 13, color: "var(--text-muted)" }}>Boss kill drop (NIM):</span>
+            <input id="boss-kill-nim-input" type="number" min={0} step="any" value={bossKillInput}
+              onChange={e => setBossKillInput(e.target.value)}
+              style={{ width: 100, padding: "4px 8px", fontSize: 13 }} />
+            <button className="btn"
+              disabled={saving || bossKillInput === String(cfg.boss_kill_reward_nim ?? (cfg.boss_kill_default_reward_nim ?? 5))}
+              onClick={() => saveBossKillReward()}>
+              Save
+            </button>
+            {(cfg.boss_kill_reward_nim ?? 5) !== (cfg.boss_kill_default_reward_nim ?? 5) && (
+              <button className="btn" disabled={saving}
+                onClick={() => saveBossKillReward(cfg.boss_kill_default_reward_nim ?? 5)}>
+                Reset ({cfg.boss_kill_default_reward_nim ?? 5})
+              </button>
+            )}
+            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              NIM awarded per defeated boss in a verified run (synced to the in-game boss victory drop and server payout).
+              Default {cfg.boss_kill_default_reward_nim ?? 5} NIM. Set 0 to disable boss-kill NIM drops.
+            </span>
+          </div>
+
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
             <span style={{ fontSize: 13, color: "var(--text-muted)" }}>VS system fee (%):</span>
             <input type="number" min={0} max={100} step="any" value={vsFeeInput}
@@ -457,10 +513,43 @@ export default function SystemTab() {
       {/* ── Quest rewards ── */}
       <div className="card" style={{ padding: 16 }}>
         <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>Quest Rewards</div>
-        <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 10, lineHeight: 1.6 }}>
-          Override the NIM reward for any daily quest template. Players who already have that quest
-          assigned for today keep whatever reward they were originally given — a change here only
-          affects quests generated from now on. Use &quot;Reset&quot; to go back to the hardcoded default.
+        <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 12, lineHeight: 1.6 }}>
+          Override the NIM reward for the daily Boss Bounty or any daily quest template. Boss Bounty
+          changes apply immediately (including unclaimed Boss Bounty quests today); template overrides
+          affect newly generated quests. Use &quot;Reset&quot; to go back to the hardcoded default.
+        </div>
+
+        {/* ── Pinned Daily Boss Bounty reward ── */}
+        <div style={{
+          display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap",
+          padding: "10px 12px", marginBottom: 14, borderRadius: 8,
+          border: "1px solid var(--border)", background: "rgba(255,255,255,0.02)",
+        }}>
+          <span style={{ fontFamily: "monospace", fontSize: 11, color: "var(--accent, #f59e0b)", fontWeight: 600 }}>
+            boss_bounty
+          </span>
+          <span style={{ fontSize: 13, fontWeight: 500 }}>Daily Boss Bounty (NIM):</span>
+          <input id="boss-bounty-nim-input" type="number" min={0} step="any" value={bossBountyInput}
+            onChange={e => setBossBountyInput(e.target.value)}
+            style={{ width: 90, padding: "3px 8px", fontSize: 12 }} />
+          {(cfg.boss_bounty_reward_nim ?? 35) !== (cfg.boss_bounty_default_reward_nim ?? 35) && (
+            <span className="badge badge-yellow" style={{ fontSize: 10 }}>overridden</span>
+          )}
+          <button className="btn" style={{ fontSize: 11, padding: "2px 8px" }}
+            disabled={saving || bossBountyInput === String(cfg.boss_bounty_reward_nim ?? (cfg.boss_bounty_default_reward_nim ?? 35))}
+            onClick={() => saveBossBountyReward()}>
+            {saving ? "…" : "Save"}
+          </button>
+          {(cfg.boss_bounty_reward_nim ?? 35) !== (cfg.boss_bounty_default_reward_nim ?? 35) && (
+            <button className="btn" style={{ fontSize: 11, padding: "2px 8px" }}
+              disabled={saving}
+              onClick={() => saveBossBountyReward(cfg.boss_bounty_default_reward_nim ?? 35)}>
+              Reset
+            </button>
+          )}
+          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+            Default {cfg.boss_bounty_default_reward_nim ?? 35} NIM · Rotating daily boss-defeat quest reward.
+          </span>
         </div>
         {questLoading ? (
           <div style={{ padding: 16, textAlign: "center", color: "var(--text-muted)", fontSize: 12 }}>Loading…</div>

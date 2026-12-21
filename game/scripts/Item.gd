@@ -1,17 +1,15 @@
 extends Area2D
 class_name Item
 
-enum ItemType { NIMIQ, CARROT, JETPACK, WINGS, BUBBLE, GOLDEN_CARROT, MYSTERY_BOX }
+enum ItemType { NIMIQ, CARROT, JETPACK, WINGS, BUBBLE, GOLDEN_CARROT, MYSTERY_BOX, MAGNET, SUPER_BOOTS, STAR, CHEST }
 
-## Popup numbers shown on pickup — these must match the item's REAL effect,
-## not an arbitrary "score" value (items don't actually add to score; score
-## is height-based only — see GameManager.score = highest_y / 10). CARROT
-## was showing "+30" while its actual effect is add_life(1); fixed to "+1".
 const ITEM_POINTS := {
-	0: 1, 1: 1, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0,
+	0: 1, 1: 1, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0,
 }
 
 var item_type  : ItemType
+var attached_platform : Node2D = null
+var attached_offset   : Vector2 = Vector2.ZERO
 var _anim      : AnimatedSprite2D
 var _collected := false
 var _vw : float = GameConstants.VW
@@ -78,6 +76,10 @@ func setup(itype: ItemType, anim_frames: Array) -> void:
 
 	# Skip all visual setup in headless mode
 	if DisplayServer.get_name() == "headless":
+		if itype == ItemType.CHEST:
+			for child in get_children():
+				if child is CollisionShape2D and child.shape is CircleShape2D:
+					child.shape.radius = int(_vw * 0.027 * 1.65)
 		return
 
 	if itype == ItemType.NIMIQ:
@@ -87,6 +89,7 @@ func setup(itype: ItemType, anim_frames: Array) -> void:
 		var spr := Sprite2D.new()
 		if anim_frames.size() > 0 and anim_frames[0]:
 			spr.texture = anim_frames[0]
+		spr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		# nimiq_hexagon_item.png = 1024x922px
 		var s := (_vw * 0.0656) / 1024.0
 		spr.scale = Vector2(s, s)
@@ -122,7 +125,19 @@ func setup(itype: ItemType, anim_frames: Array) -> void:
 		if md > 0:
 			_anim.scale = Vector2((_vw * 0.053) / md, (_vw * 0.053) / md)
 	if itype == ItemType.GOLDEN_CARROT:
-		_anim.scale *= 1.3
+		_anim.scale *= 1.35
+	elif itype == ItemType.SUPER_BOOTS:
+		_anim.scale *= 1.28
+	elif itype == ItemType.STAR:
+		_anim.scale *= 1.48
+		for child in get_children():
+			if child is CollisionShape2D and child.shape is CircleShape2D:
+				child.shape.radius = int(_vw * 0.027 * 1.45)
+	elif itype == ItemType.CHEST:
+		_anim.scale *= 2.15
+		for child in get_children():
+			if child is CollisionShape2D and child.shape is CircleShape2D:
+				child.shape.radius = int(_vw * 0.027 * 2.05)
 	var _bob_start := 0.0  # Sabit başlangıç — random offset replay görselini bozuyordu
 	_anim.position.y = _bob_start
 	var tw := create_tween()
@@ -165,17 +180,27 @@ func _on_body_entered(body: Node) -> void:
 		ItemType.MYSTERY_BOX:   body.open_mystery_box()
 		ItemType.CARROT:        body.add_life(1)
 		ItemType.GOLDEN_CARROT: body.full_heal()
+		ItemType.MAGNET:
+			if body.has_method("activate_magnet"): body.call("activate_magnet", 8.0)
+		ItemType.SUPER_BOOTS:
+			if body.has_method("activate_jump_boost"): body.call("activate_jump_boost", 8.0)
+		ItemType.STAR:
+			if body.has_method("activate_star"): body.call("activate_star", 6.0)
+		ItemType.CHEST:
+			pass # Tracked in GameManager._on_item_collected -> server grants chest!
 		_: pass
 	var pts : int = ITEM_POINTS.get(int(item_type), 0)
+	if item_type == ItemType.NIMIQ and bool(body.get("_star_active")):
+		pts *= 2
 	emit_signal("item_collected", int(item_type), pts)
 
 	if DisplayServer.get_name() != "headless":
-		_spawn_collect_fx(pts)
+		_spawn_collect_fx(pts, bool(body.get("_star_active")))
 
 	queue_free()
 
 
-func _spawn_collect_fx(pts: int) -> void:
+func _spawn_collect_fx(pts: int, star_x2: bool = false) -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 
@@ -188,6 +213,10 @@ func _spawn_collect_fx(pts: int) -> void:
 		ItemType.JETPACK:                        col = Color(1.0,  0.5,  0.1,  1.0)
 		ItemType.WINGS:                          col = Color(0.4,  0.8,  1.0,  1.0)
 		ItemType.BUBBLE:                         col = Color(0.3,  0.9,  1.0,  1.0)
+		ItemType.MAGNET:                         col = Color(1.0,  0.32, 0.42, 1.0)
+		ItemType.SUPER_BOOTS:                    col = Color(1.0,  0.76, 0.18, 1.0)
+		ItemType.STAR:                           col = Color(1.0,  0.92, 0.28, 1.0)
+		ItemType.CHEST:                          col = Color(1.0,  0.82, 0.15, 1.0)
 		_:                                       col = Color(0.5,  1.0,  0.4,  1.0)
 
 	var px_tex := _get_fx_pixel(col)
@@ -224,16 +253,23 @@ func _spawn_collect_fx(pts: int) -> void:
 		rtw.parallel().tween_property(ring, "modulate:a", 0.0, 0.30)
 		rtw.tween_callback(func(): if is_instance_valid(ring): ring.queue_free())
 
-	# GOLDEN_CARROT restores all hearts (full_heal) — not a countable "+N",
-	# so it gets a text label instead of a fake point value.
-	if pts > 0 or item_type == ItemType.GOLDEN_CARROT:
+	var popup_txt := ""
+	if item_type == ItemType.GOLDEN_CARROT: popup_txt = "FULL HP!"
+	elif item_type == ItemType.MAGNET: popup_txt = "MAGNET!"
+	elif item_type == ItemType.SUPER_BOOTS: popup_txt = "SUPER JUMP!"
+	elif item_type == ItemType.STAR: popup_txt = "STAR POWER! 2x COINS!"
+	elif item_type == ItemType.CHEST: popup_txt = "+1 CHEST!"
+	elif item_type == ItemType.NIMIQ and star_x2: popup_txt = "+2 (2x!)"
+	elif pts > 0: popup_txt = "+%d" % pts
+
+	if popup_txt != "":
 		var lbl := Label.new()
-		lbl.text = "FULL HP" if item_type == ItemType.GOLDEN_CARROT else "+%d" % pts
+		lbl.text = popup_txt
 		lbl.z_index = 15
 		lbl.add_theme_font_size_override("font_size", int(_vw * 0.033))
 		lbl.add_theme_color_override("font_color", col)
 		parent.add_child(lbl)
-		lbl.global_position = global_position + Vector2(-_vw * 0.027, -_vh * 0.03)
+		lbl.global_position = global_position + Vector2(-_vw * 0.055, -_vh * 0.03)
 		var ltw := lbl.create_tween()
 		if ltw:
 			ltw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)

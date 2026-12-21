@@ -100,8 +100,12 @@ var seedSigningKey = func() string {
 	if v := os.Getenv("SEED_SIGNING_KEY"); v != "" {
 		return v
 	}
-	log.Printf("[SEED_BATCH] WARNING: SEED_SIGNING_KEY not set — using an insecure default. Set SEED_SIGNING_KEY in .env before deploying to production.")
-	return "dev-only-insecure-seed-signing-key-DO-NOT-SHIP"
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err == nil {
+		log.Printf("[SEED_BATCH] SEED_SIGNING_KEY not set — generated ephemeral 256-bit runtime key.")
+		return hex.EncodeToString(b)
+	}
+	return strconv.FormatInt(time.Now().UnixNano(), 16)
 }()
 
 // IssuedSeed — one (seed, expiry, signature) tuple handed back to the

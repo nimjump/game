@@ -53,6 +53,7 @@ const BACKGROUNDS := [
 	{"id": "desert",     "name": "Desert",       "file": "backgroundColorDesert.png"},
 	{"id": "sky",        "name": "Open Sky",     "file": "backgroundEmpty.png"},
 	{"id": "ice_forest", "name": "Snow Forest",  "file": "backgroundForest.png"},
+	{"id": "candy",      "name": "Candy Kingdom","file": "backgroundCandy.png"},
 	{"id": "castle",     "name": "Castle",       "file": "backgroundCastles.png"},
 	{"id": "ice_desert", "name": "Glacial Desert","file": "backgroundDesert.png"},
 	{"id": "space",      "name": "Deep Space",   "file": "backgroundSpace.png"},

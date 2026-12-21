@@ -18,7 +18,7 @@ config/name="NimJump"
 run/main_scene="res://Main.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 run/max_fps=60
-config/icon="uid://76vl82m410ia"
+config/icon="res://assets/players/bunny2/stand.png"
 application/run/low_processor_mode=false
 
 [audio]
@@ -69,7 +69,7 @@ textures/canvas_textures/default_texture_filter=2
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
-2d/snap/snap_2d_transforms_to_pixel=true
-2d/snap/snap_2d_vertices_to_pixel=true
+2d/snap/snap_2d_transforms_to_pixel=false
+2d/snap/snap_2d_vertices_to_pixel=false
 2d/batching/use_batching=true
-2d/batching/item_reordering_lookahead=4
+2d/batching/item_reordering_lookahead=8

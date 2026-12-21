@@ -10,6 +10,7 @@ package handlers
 // and removes IPs not seen recently — no memory leak.
 
 import (
+	"hash/fnv"
 	"log"
 	"sync"
 	"time"
@@ -18,24 +19,14 @@ import (
 )
 
 const (
-	guestRate  = 5.0  // token/sn — guest
-	authedRate = 15.0 // tokens/s — signed user
-	burstMult  = 3.0  // instant burst: rate * burstMult (tolerance for short spikes)
-	cleanupTTL = 5 * time.Minute
+	guestRate       = 5.0  // tokens/s — guest
+	authedRate      = 15.0 // tokens/s — signed user
+	strictRate      = 6.0  // tokens/s — sensitive mutating endpoints (submit, verify, ad reward, store)
+	burstMult       = 3.0  // instant burst: rate * burstMult (tolerance for short spikes)
+	cleanupTTL      = 5 * time.Minute
+	rlShardCount    = 64
+	maxShardBuckets = 8192
 
-	// loginRate — dedicated, much stricter bucket for admin login attempts.
-	// SECURITY: the guest/authed split above is decided purely by
-	// `len(Authorization) > 7` (see Register()'s isAuthed closure) — the
-	// token's validity is never checked at the rate-limit layer, only inside
-	// the handler afterwards. That means anyone can send a throwaway
-	// `Authorization: Bearer x` header to buy the 15/s "authed" tier instead
-	// of the 5/s "guest" one, nearly 3x'ing their request budget for free.
-	// That's an acceptable trade everywhere else (worst case: a bit more
-	// guest traffic gets through), but not on admin login, where the tier
-	// directly controls brute-force throughput against ADMIN_PASSWORD. So
-	// admin login gets its OWN bucket, keyed only by IP (never by the
-	// gameable authed/guest split), at a rate low enough that even a
-	// long-running distributed attempt is impractical.
 	loginRate      = 0.2 // 1 attempt per 5s sustained
 	loginBurstMult = 5.0 // small burst tolerance for a real admin mistyping their password
 )
@@ -48,16 +39,17 @@ type bucket struct {
 	mu        sync.Mutex
 }
 
-// take — consume one token. returns false if rate limit exceeded.
 func (b *bucket) take() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	now := time.Now()
 	elapsed := now.Sub(b.lastSeen).Seconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
 	b.lastSeen = now
 
-	// Refill tokens based on elapsed time
 	b.tokens += elapsed * b.rate
 	if b.tokens > b.maxTokens {
 		b.tokens = b.maxTokens
@@ -70,41 +62,63 @@ func (b *bucket) take() bool {
 	return true
 }
 
-// RateLimiter — per-IP token bucket manager
-type RateLimiter struct {
+type rlShard struct {
 	mu      sync.RWMutex
 	buckets map[string]*bucket
 }
 
+// RateLimiter — 64-shard per-IP token bucket manager built for 10k+ concurrent requests
+type RateLimiter struct {
+	shards [rlShardCount]rlShard
+}
+
 func NewRateLimiter() *RateLimiter {
-	rl := &RateLimiter{
-		buckets: make(map[string]*bucket),
+	rl := &RateLimiter{}
+	for i := range rl.shards {
+		rl.shards[i].buckets = make(map[string]*bucket)
 	}
 	go rl.cleanup()
 	return rl
 }
 
+func (rl *RateLimiter) shardFor(key string) *rlShard {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return &rl.shards[h.Sum32()%rlShardCount]
+}
+
 func (rl *RateLimiter) getBucket(key string, rate float64, burst float64) *bucket {
-	rl.mu.RLock()
-	b, ok := rl.buckets[key]
-	rl.mu.RUnlock()
+	sh := rl.shardFor(key)
+	sh.mu.RLock()
+	b, ok := sh.buckets[key]
+	sh.mu.RUnlock()
 	if ok {
 		return b
 	}
 
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	// double-check
-	if b, ok = rl.buckets[key]; ok {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if b, ok = sh.buckets[key]; ok {
 		return b
 	}
+	if len(sh.buckets) >= maxShardBuckets {
+		cutoff := time.Now().Add(-cleanupTTL / 2)
+		for k, existing := range sh.buckets {
+			existing.mu.Lock()
+			stale := existing.lastSeen.Before(cutoff)
+			existing.mu.Unlock()
+			if stale {
+				delete(sh.buckets, k)
+			}
+		}
+	}
 	b = &bucket{
-		tokens:    rate * burst, // start full — no penalty on first connection
+		tokens:    rate * burst,
 		maxTokens: rate * burst,
 		rate:      rate,
 		lastSeen:  time.Now(),
 	}
-	rl.buckets[key] = b
+	sh.buckets[key] = b
 	return b
 }
 
@@ -117,41 +131,46 @@ func (rl *RateLimiter) Allow(ip string, isAuthed bool) bool {
 	return rl.getBucket(ip+":"+tierStr(isAuthed), rate, burstMult).take()
 }
 
+// AllowStrict — dedicated per-IP limit for sensitive/expensive routes (submit, ad reward, chest purchase).
+func (rl *RateLimiter) AllowStrict(ip string) bool {
+	return rl.getBucket(ip+":strict", strictRate, burstMult).take()
+}
+
 func tierStr(authed bool) string {
-	if authed { return "a" }
+	if authed {
+		return "a"
+	}
 	return "g"
 }
 
-// AllowLogin — dedicated per-IP bucket for admin login, deliberately NOT
-// routed through the guest/authed split (see loginRate's doc comment above).
+// AllowLogin — dedicated per-IP bucket for admin login.
 func (rl *RateLimiter) AllowLogin(ip string) bool {
 	return rl.getBucket(ip+":login", loginRate, loginBurstMult).take()
 }
 
-// cleanup — delete buckets not seen recently, runs every 5 minutes
 func (rl *RateLimiter) cleanup() {
 	ticker := time.NewTicker(cleanupTTL)
 	defer ticker.Stop()
 	for range ticker.C {
 		cutoff := time.Now().Add(-cleanupTTL)
-		rl.mu.Lock()
-		for ip, b := range rl.buckets {
-			b.mu.Lock()
-			old := b.lastSeen.Before(cutoff)
-			b.mu.Unlock()
-			if old {
-				delete(rl.buckets, ip)
+		for i := range rl.shards {
+			sh := &rl.shards[i]
+			sh.mu.Lock()
+			for k, b := range sh.buckets {
+				b.mu.Lock()
+				old := b.lastSeen.Before(cutoff)
+				b.mu.Unlock()
+				if old {
+					delete(sh.buckets, k)
+				}
 			}
+			sh.mu.Unlock()
 		}
-		rl.mu.Unlock()
 	}
 }
 
-// Middleware — called before every handler
-// isAuthedFn: is this request signed? (has token?)
 func (rl *RateLimiter) Middleware(next fasthttp.RequestHandler, isAuthedFn func(*fasthttp.RequestCtx) bool) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		// Skip OPTIONS preflight from rate limiting
 		if string(ctx.Method()) == "OPTIONS" {
 			next(ctx)
 			return
@@ -162,7 +181,9 @@ func (rl *RateLimiter) Middleware(next fasthttp.RequestHandler, isAuthedFn func(
 
 		if !rl.Allow(ip, authed) {
 			tier := "guest"
-			if authed { tier = "authed" }
+			if authed {
+				tier = "authed"
+			}
 			log.Printf("[RATELIMIT] blocked ip=%s tier=%s path=%s", ip, tier, ctx.Path())
 			ctx.SetStatusCode(429)
 			ctx.SetBodyString(`{"error":"rate_limited"}`)
@@ -174,9 +195,26 @@ func (rl *RateLimiter) Middleware(next fasthttp.RequestHandler, isAuthedFn func(
 	}
 }
 
-// LoginMiddleware — like Middleware, but always uses the dedicated
-// AllowLogin bucket (never the gameable guest/authed split — see loginRate's
-// doc comment). Use this instead of Middleware for the admin login route.
+// StrictMiddleware enforces a tight per-IP limit that cannot be upgraded by sending a fake Bearer header.
+func (rl *RateLimiter) StrictMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
+	return func(ctx *fasthttp.RequestCtx) {
+		if string(ctx.Method()) == "OPTIONS" {
+			next(ctx)
+			return
+		}
+		ip := realClientIP(ctx)
+		if !rl.AllowStrict(ip) {
+			log.Printf("[RATELIMIT] blocked strict ip=%s path=%s", ip, ctx.Path())
+			ctx.SetStatusCode(429)
+			ctx.SetBodyString(`{"error":"rate_limited"}`)
+			ctx.Response.Header.Set("Content-Type", "application/json")
+			ctx.Response.Header.Set("Retry-After", "2")
+			return
+		}
+		next(ctx)
+	}
+}
+
 func (rl *RateLimiter) LoginMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
 		if string(ctx.Method()) == "OPTIONS" {

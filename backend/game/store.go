@@ -100,14 +100,163 @@ func (s *Store) SetDeveloperMode(enabled bool) error {
 	})
 }
 
-func key(id string) []byte    { return []byte("s:" + id) }
+func key(id string) []byte     { return []byte("s:" + id) }
 func seedKey(seed int64) []byte { return []byte(fmt.Sprintf("seed:%d", seed)) }
+
+const keyPlayerRegistryPfx = "preg:"
+
+type PlayerRegistryEntry struct {
+	PlayerID  string `json:"player_id"`
+	FirstSeen int64  `json:"first_seen"`
+	LastSeen  int64  `json:"last_seen"`
+}
+
+func playerRegKey(playerID string) []byte { return []byte(keyPlayerRegistryPfx + playerID) }
+
+// TouchPlayerRegistry records/updates a player permanently (NO TTL) so total
+// player counts and player history never shrink when 90-day s:* or auth:* keys expire.
+func (s *Store) TouchPlayerRegistry(playerID string, ts int64) error {
+	if playerID == "" {
+		return nil
+	}
+	if ts <= 0 {
+		ts = time.Now().Unix()
+	}
+	return s.db.Update(func(txn *badger.Txn) error {
+		return touchPlayerRegistryTxn(txn, playerID, ts)
+	})
+}
+
+func touchPlayerRegistryTxn(txn *badger.Txn, playerID string, ts int64) error {
+	if playerID == "" {
+		return nil
+	}
+	if ts <= 0 {
+		ts = time.Now().Unix()
+	}
+	var entry PlayerRegistryEntry
+	item, err := txn.Get(playerRegKey(playerID))
+	if err == nil {
+		_ = item.Value(func(v []byte) error {
+			return json.Unmarshal(v, &entry)
+		})
+	}
+	if entry.PlayerID == "" {
+		entry.PlayerID = playerID
+	}
+	if entry.FirstSeen == 0 || ts < entry.FirstSeen {
+		entry.FirstSeen = ts
+	}
+	if ts > entry.LastSeen {
+		entry.LastSeen = ts
+	}
+	b, _ := json.Marshal(entry)
+	return txn.Set(playerRegKey(playerID), b)
+}
+
+func (s *Store) ListPlayerRegistry() map[string]PlayerRegistryEntry {
+	out := map[string]PlayerRegistryEntry{}
+	_ = s.db.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = []byte(keyPlayerRegistryPfx)
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			_ = it.Item().Value(func(v []byte) error {
+				var entry PlayerRegistryEntry
+				if json.Unmarshal(v, &entry) == nil && entry.PlayerID != "" {
+					out[entry.PlayerID] = entry
+				}
+				return nil
+			})
+		}
+		return nil
+	})
+	return out
+}
+
+// BackfillPlayerRegistry seeds preg:* from any still-live s:*, nick:*, streak:*, auth:*, and inv:* records once at startup.
+func (s *Store) BackfillPlayerRegistry() {
+	existing := s.ListPlayerRegistry()
+	toSeed := map[string]int64{}
+
+	// 1. Live sessions
+	for _, sess := range s.List(false, 0) {
+		if sess.PlayerID == "" {
+			continue
+		}
+		ts := sess.SubmittedAt
+		if ts == 0 {
+			ts = sess.CreatedAt
+		}
+		if cur, ok := toSeed[sess.PlayerID]; !ok || (ts > 0 && ts < cur) {
+			toSeed[sess.PlayerID] = ts
+		}
+	}
+
+	// 2. Nicknames
+	if nicks, err := s.ListAllNicknames(); err == nil {
+		for _, pn := range nicks {
+			if pn.PlayerID == "" {
+				continue
+			}
+			ts := pn.SetAt
+			if cur, ok := toSeed[pn.PlayerID]; !ok || (ts > 0 && ts < cur) {
+				toSeed[pn.PlayerID] = ts
+			}
+		}
+	}
+
+	// 3. Active auth tokens
+	if active, err := s.ListActiveSessions(); err == nil {
+		now := time.Now().Unix()
+		for pid := range active {
+			if _, ok := toSeed[pid]; !ok {
+				toSeed[pid] = now
+			}
+		}
+	}
+
+	// 4. Permanent inventories
+	_ = s.db.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.PrefetchValues = false
+		opts.Prefix = []byte(inventoryKeyPrefix)
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		now := time.Now().Unix()
+		for it.Rewind(); it.Valid(); it.Next() {
+			k := string(it.Item().Key())
+			pid := k[len(inventoryKeyPrefix):]
+			if pid != "" {
+				if _, ok := toSeed[pid]; !ok {
+					toSeed[pid] = now
+				}
+			}
+		}
+		return nil
+	})
+
+	for pid, ts := range toSeed {
+		if e, ok := existing[pid]; ok && e.FirstSeen > 0 && e.LastSeen > 0 {
+			continue
+		}
+		_ = s.TouchPlayerRegistry(pid, ts)
+	}
+}
 
 func (s *Store) Save(sess *models.Session) error {
 	data, _ := json.Marshal(sess)
 	return s.db.Update(func(txn *badger.Txn) error {
 		if err := txn.SetEntry(badger.NewEntry(key(sess.SessionID), data).WithTTL(sessionTTL)); err != nil {
 			return err
+		}
+		if sess.PlayerID != "" {
+			ts := sess.SubmittedAt
+			if ts == 0 {
+				ts = sess.CreatedAt
+			}
+			_ = touchPlayerRegistryTxn(txn, sess.PlayerID, ts)
 		}
 		// Seed → SessionID reverse index (same TTL)
 		if sess.Seed != 0 {

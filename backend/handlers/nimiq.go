@@ -52,29 +52,6 @@ func (s *Server) handleWalletRegister(ctx *fasthttp.RequestCtx) {
 	writeJSON(ctx, 200, map[string]any{"ok": true})
 }
 
-// GET /bj/wallet — returns authenticated player's wallet
-func (s *Server) handleWalletGet(ctx *fasthttp.RequestCtx) {
-	playerID := s.tokenPlayerID(ctx)
-	if playerID == "" {
-		writeErr(ctx, 401, "auth_required")
-		return
-	}
-	pw, err := s.Store.GetPlayerWallet(playerID)
-	if err != nil {
-		writeErr(ctx, 500, "db_error")
-		return
-	}
-	if pw == nil {
-		writeJSON(ctx, 200, map[string]any{"registered": false, "nimiq_address": ""})
-		return
-	}
-	writeJSON(ctx, 200, map[string]any{
-		"registered":    true,
-		"nimiq_address": pw.NimiqAddress,
-		"registered_at": pw.RegisteredAt,
-	})
-}
-
 // POST /bj/admin/nimiq-config
 // Body: {"rpc_url":"...", "wallet_address":"NQ...", "telegram_token":"...", "telegram_chat_id":"...", "low_balance_threshold": 1000}
 func (s *Server) handleAdminNimiqConfig(ctx *fasthttp.RequestCtx) {

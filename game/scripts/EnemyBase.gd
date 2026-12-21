@@ -280,6 +280,20 @@ func _physics_process(_delta: float) -> void:
 func simulate_tick() -> void:
 	const delta := 1.0 / 60.0
 	if not _setup_done: return
+	# Follow horizontal/vertical moving platform deterministically every tick
+	if not can_fly and is_instance_valid(_platform):
+		var dp = _platform.get("delta_pos")
+		if dp is Vector2 and (dp.x != 0.0 or dp.y != 0.0):
+			global_position.x += dp.x
+			global_position.y += dp.y
+			_start_x          += dp.x
+			_start_y          += dp.y
+			_patrol_left_x    += dp.x
+			_patrol_right_x   += dp.x
+			_plat_left_x      += dp.x
+			_plat_right_x     += dp.x
+			_snap_target_y    += dp.y
+			_snap_dirty        = true
 	if _stun_timer > 0:
 		_stun_timer -= delta
 		return
@@ -292,30 +306,13 @@ func simulate_tick() -> void:
 	_tick_patrol(delta)
 	_tick_bob(delta)
 	_tick_move()
-	# Hard clamp — ground enemies must never leave their platform. Uses the live
-	# platform bounds when valid and falls back to cached/viewport bounds when the
-	# platform ref is stale, so a freed platform can never let an enemy slide off.
-	# _xclamp_disabled: mid-transit movers (e.g. spider web climb) set this so this
-	# clamp doesn't yank them back toward the OLD platform's bounds every tick while
-	# they're lerping toward a new one — without this check that yank looked like
-	# a teleport at the start/end of the climb.
 	if not can_fly and not _xclamp_disabled:
 		global_position.x = _clamp_x_to_platform(global_position.x, 1.0)
-	# DETERMINISM FIX: snap enemy position to the same fixed grid Player.gd uses
-	# (see GameConstants.gd / Player.gd:739-742). _tick_patrol/_tick_bob/_special_process
-	# (move_toward + sin/cos) accumulate raw floats every tick; sin/cos/libm can round
-	# differently between client (WASM) and headless server (native), and that drift
-	# compounds over thousands of ticks. Player position was already snapped, but enemy
-	# position was not — so the two sides could reach a hair-different distance right at
-	# the _tick_player_overlap() threshold and disagree about a stomp/hit, causing
-	# server-replay to diverge (die earlier/later) from the client even with identical
-	# input + identical seed. Snapping BEFORE the overlap check, not after, ensures both
-	# sides evaluate the same threshold test against the same quantized position.
 	global_position.x = snappedf(global_position.x, 0.01)
 	global_position.y = snappedf(global_position.y, 0.01)
 	_tick_player_overlap()
 	if DEBUG_DRAW_BOUNDS or DEBUG_DRAW_HITBOX:
-		queue_redraw()   # refresh the on-screen bounds/hitbox overlay every tick
+		queue_redraw()
 
 
 func _tick_patrol(delta: float) -> void:
@@ -323,25 +320,26 @@ func _tick_patrol(delta: float) -> void:
 		_patrol_controls_flip = false
 		return
 	if _patrol_period <= 0.0: return
+	# Keep ground patrol bounds strictly locked to the live platform bounds so
+	# moving/oscillating platforms can never cause edge overshoot or snap-back.
+	if not can_fly and is_instance_valid(_platform):
+		var b := _get_plat_bounds()
+		if b.y > b.x:
+			var margin := _safe_plat_margin(b.y - b.x)
+			var plat_cx := (b.x + b.y) * 0.5
+			var max_half := maxf(4.0, (b.y - b.x) * 0.5 - margin)
+			var half_span := minf(PATROL_RANGE, max_half)
+			_patrol_left_x  = plat_cx - half_span
+			_patrol_right_x = plat_cx + half_span
 	_patrol_timer += delta
 	while _patrol_timer >= _patrol_period:
 		_patrol_timer -= _patrol_period
 	var phase  := (_patrol_timer / _patrol_period) * TAU
 	var mid_x  := (_patrol_left_x + _patrol_right_x) * 0.5
 	var half   := (_patrol_right_x - _patrol_left_x) * 0.5
-	# DETERMINISM: lut_cos, not cos() — see GameConstants.gd's big comment.
-	# This is the gameplay-critical position write (feeds straight into
-	# _tick_player_overlap()'s hit/stomp check), so it must be airtight, not
-	# just "snapped enough" — a raw sin()/cos() ULP difference between WASM
-	# and native libm can survive the 0.01 snap on the rare tick where the
-	# pre-snap value sits almost exactly on a rounding boundary.
 	var new_x  := mid_x + GameConstants.lut_cos(phase) * half
 	if not _is_headless and is_instance_valid(_anim):
-		# Cosmetic only (sprite flip direction) — never runs headless/server,
-		# so it can't affect scoring. Left as real sin() is fine here, but
-		# lut_sin costs nothing extra and keeps this file consistent.
 		var s := GameConstants.lut_sin(phase)
-		# 24=ALIEN_GREEN 25=ALIEN_BLUE 26=ALIEN_PINK 27=ALIEN_YELLOW
 		var alien_types_set : bool = enemy_type >= 24 and enemy_type <= 27
 		if s > 0.0001:
 			_patrol_controls_flip = true
@@ -359,16 +357,12 @@ func _tick_bob(delta: float) -> void:
 	while _bob_timer >= _bob_period:
 		_bob_timer -= _bob_period
 	var phase := (_bob_timer / _bob_period) * TAU
-	# DETERMINISM: lut_sin, not sin() — see GameConstants.gd's big comment
-	# and the identical note in _tick_patrol above.
 	global_position.y = _start_y + GameConstants.lut_sin(phase) * _bob_amplitude
 
 
 func _snap_to_platform() -> void:
 	if can_fly: return
 	if _snap_disabled: return
-	# EN-SP: When not dirty, skip platform validity check entirely — just apply cached Y.
-	# _snap_dirty is set to true whenever the platform reference changes (setup, frog jump, etc.)
 	if _snap_dirty:
 		if not is_instance_valid(_platform): return
 		var plat_shape := _platform.get_node_or_null("CollisionShape2D")
@@ -381,33 +375,13 @@ func _snap_to_platform() -> void:
 
 
 func _tick_player_overlap() -> void:
-	# EN-PO: _get_player() already returns only the player node — no need for is_in_group check.
-	# Use dist_sq to avoid sqrt; cache _overlap_v_offset avoids Vector2 alloc per tick.
 	var p := _get_player()
 	if not p: return
-	# TUNNEL FIX: test the player's swept path this tick (entry position →
-	# current position) against this enemy, not just the current point. A
-	# fast fall/jump can otherwise cross this enemy's entire overlap
-	# threshold within a single tick — the post-move point alone lands
-	# clean on one side while the straight-line path between the two ticks
-	# still passed through, which used to silently skip the stomp/hit
-	# entirely (same class of bug as GameManager's interactable tunneling
-	# fix). p.get() is used instead of a typed cast since Enemy only knows
-	# Player as a loosely-typed body reference.
 	var p_entry : Vector2 = p.get("_tick_entry_position")
 	var ex0 : float = p_entry.x
 	var ey0 : float = p_entry.y + _overlap_v_offset.y
 	var ex1 : float = p.global_position.x
 	var ey1 : float = p.global_position.y + _overlap_v_offset.y
-	# WRAP FIX: Player.gd teleports global_position.x on screen-edge wrap
-	# (exit right / re-enter left or vice versa) *after* _tick_entry_position
-	# was captured for this tick — so a wrap makes ex0→ex1 span almost the
-	# entire screen width, and the swept-path tunnel-fix below reports every
-	# enemy near the player's Y as "the player's path passed through it",
-	# triggering a stomp/hit on creatures nowhere near where the player
-	# actually was. A real single-tick move is nowhere near this large —
-	# only a wrap teleport is — so collapse the segment to a point (post-
-	# wrap position only) for this tick instead of sweeping across it.
 	if absf(ex1 - ex0) > _vw * 0.5:
 		ex0 = ex1
 		ey0 = ey1
@@ -425,12 +399,6 @@ func _tick_player_overlap() -> void:
 	var dx : float = cx - ax
 	var dy : float = cy - ay
 	var dist_sq   : float = dx * dx + dy * dy
-	# HARDENING: +0.05 — same float-boundary tie-break fix applied to the
-	# platform-landing check and item-pickup overlap tests (see Player.gd
-	# LAND_EPS / GameManager.gd _OVERLAP_EPS). This threshold gates
-	# stomp/hit/death, so a tie right at the boundary is worth the same
-	# treatment — makes the outcome consistent across replay viewings
-	# instead of knife-edge on accumulated float noise.
 	var threshold : float = _vw * 0.043 + 0.05
 	if dist_sq <= threshold * threshold:
 		if not _overlap_triggered:
@@ -442,21 +410,23 @@ func _tick_player_overlap() -> void:
 
 func _on_body_entered(body: Node) -> void:
 	if not body.is_in_group("player"): return
-	# Uçarken sadece uçan yaratıklar hasar verebilir
+	# Star invincibility auto-crushes any enemy on touch!
+	if bool(body.get("_star_active")):
+		if is_instance_valid(_gm_ref) and _gm_ref.has_method("play_sfx"):
+			_gm_ref.call("play_sfx", "enemy_stomp")
+		_die()
+		return
 	var player_flying : bool = body.get("is_powered_up") and \
 		(body.get("_powerup_is_jetpack") or body.get("_powerup_is_wings"))
 	if player_flying and not can_fly: return
 	var rel_y   : float = body.global_position.y - global_position.y
-	# user request: eski _vh*0.05 (≈40px) toleransı çok gevşekti — oyuncu
-	# neredeyse yandan/içten vurduğunda bile (sadece hafif düşüyor olsa yeterdi)
-	# stomp sayılıp yaratık ölüyordu. _vh*0.015'e (≈12px) çekildi: gerçekten
-	# üstten gelen vuruşlar hâlâ sayılır, ama yandan/aşağıdan temas artık
-	# stomp olarak yanlış algılanmıyor.
-	var from_above : bool = rel_y < _vh * 0.02   # ≈16px (user request)
+	var from_above : bool = rel_y < _vh * 0.02
 	var stomped : bool = from_above and body.is_stomping()
 	var powered : bool  = body.is_powered_up
 	if _special_hit(body, stomped, powered): return
 	if stomped:
+		if is_instance_valid(_gm_ref) and _gm_ref.has_method("play_sfx"):
+			_gm_ref.call("play_sfx", "enemy_stomp")
 		body.velocity.y = -_vh * 0.5
 		_die()
 	elif not powered:
@@ -559,19 +529,14 @@ func _start_patrol_from(center_x: float, speed_mult: float = 1.0, resume: bool =
 	var right_x : float
 	var left_x  : float
 	if not can_fly and is_instance_valid(_platform):
-		var plat_shape := _platform.get_node_or_null("CollisionShape2D")
-		if plat_shape and plat_shape.shape:
-			# Use to_global for correct world-space bounds regardless of parent scale
-			var _le : Vector2 = plat_shape.to_global(Vector2(-plat_shape.shape.size.x * 0.5, 0.0))
-			var _re : Vector2 = plat_shape.to_global(Vector2( plat_shape.shape.size.x * 0.5, 0.0))
-			# 24=ALIEN_GREEN 25=ALIEN_BLUE 26=ALIEN_PINK 27=ALIEN_YELLOW
-			var is_big_alien := enemy_type >= 24 and enemy_type <= 27
-			var margin : float = (_re.x - _le.x) * (0.22 if is_big_alien else 0.06)
-			right_x = minf(center_x + PATROL_RANGE, _re.x - margin)
-			left_x  = maxf(center_x - PATROL_RANGE, _le.x + margin)
-			_plat_left_x       = _le.x
-			_plat_right_x      = _re.x
-			_plat_bounds_valid = true
+		var b := _get_plat_bounds()
+		if b.y > b.x:
+			var margin : float = _safe_plat_margin(b.y - b.x)
+			var plat_cx : float = (b.x + b.y) * 0.5
+			var max_half_span : float = maxf(4.0, (b.y - b.x) * 0.5 - margin)
+			var half_span : float = minf(PATROL_RANGE, max_half_span)
+			left_x  = plat_cx - half_span
+			right_x = plat_cx + half_span
 		else:
 			right_x = minf(center_x + PATROL_RANGE, _vw * 0.95)
 			left_x  = maxf(center_x - PATROL_RANGE, _vw * 0.05)
@@ -589,30 +554,33 @@ func _start_patrol_from(center_x: float, speed_mult: float = 1.0, resume: bool =
 	_patrol_left_x  = left_x
 	_patrol_right_x = right_x
 	_patrol_period  = t * 2.0
-	if resume and right_x > left_x:
-		# Resume the patrol phase from the enemy's CURRENT x so it doesn't jump.
-		# _tick_patrol drives x = mid + cos(phase)*half, so we invert that. The
-		# enemy's x is first snapped into the patrol span (it may have walked to
-		# the very edge while chasing), then matched to the nearest phase — this
-		# avoids the little backwards "teleport" when a chase ends.
+	if right_x > left_x:
+		# Always sync the patrol phase to the enemy's CURRENT x (whether initial
+		# setup or resuming after chase/ability) so frame 1 NEVER teleports to
+		# the right edge!
 		var mid_x := (left_x + right_x) * 0.5
 		var half  := (right_x - left_x) * 0.5
 		var cur_x := clampf(global_position.x, left_x, right_x)
 		var cos_val := clampf((cur_x - mid_x) / half, -1.0, 1.0)
-		# DETERMINISM: lut_acos/lut_cos, not acos()/cos() — see GameConstants.gd's
-		# big comment. This runs once per patrol resume (chase→patrol
-		# transition), but the resulting _patrol_timer then feeds every
-		# subsequent tick's phase via pure +,-,*,/ (deterministic), so a single
-		# acos() ULP difference here would otherwise bias the entire patrol
-		# sweep that follows until the next resume.
-		_patrol_timer = GameConstants.lut_acos(cos_val) / TAU * _patrol_period
-		# Snap the enemy exactly onto the patrol path for THIS phase, so the first
-		# tick after resuming produces no positional jump at all.
-		var phase := (_patrol_timer / _patrol_period) * TAU
-		global_position.x = mid_x + GameConstants.lut_cos(phase) * half
+		var base_phase := GameConstants.lut_acos(cos_val)
+		var alien_types_set : bool = enemy_type >= 24 and enemy_type <= 27
+		var facing_right : bool = false
+		if resume and is_instance_valid(_anim):
+			facing_right = _anim.flip_h if not alien_types_set else not _anim.flip_h
+		elif not resume:
+			facing_right = cur_x <= mid_x
+		var facing_left : bool = not facing_right
+		# Phase in [0, PI] moves left (cos decreases from +1 to -1)
+		# Phase in [PI, 2PI] moves right (cos increases from -1 to +1)
+		if facing_left:
+			_patrol_timer = (base_phase / TAU) * _patrol_period
+		else:
+			_patrol_timer = ((TAU - base_phase) / TAU) * _patrol_period
+		# Clamp gently only if actually outside the safe platform inset.
+		if global_position.x < left_x or global_position.x > right_x:
+			global_position.x = cur_x
 	else:
-		# Random phase offset — her düşman farklı noktadan başlasın
-		_patrol_timer = _rng.randf() * _patrol_period
+		_patrol_timer = 0.0
 	_patrol_active  = true
 
 
@@ -758,6 +726,8 @@ func _die() -> void:
 	_setup_done = false
 	if _tween and _tween.is_valid(): _tween.kill()
 	var gm : Node = _gm_ref if is_instance_valid(_gm_ref) else get_parent()
+	if not _is_headless and is_instance_valid(gm) and gm.has_method("play_sfx"):
+		gm.call("play_sfx", _sfx_for_enemy_type())
 	if is_instance_valid(gm) and gm.has_method("on_enemy_killed"):
 		gm.call("on_enemy_killed", enemy_type)
 	if _is_headless:
@@ -767,15 +737,6 @@ func _die() -> void:
 				(Enemy.EnemyType.keys()[enemy_type] if enemy_type >= 0 and enemy_type < Enemy.EnemyType.size() else "?"),
 				enemy_type, get_instance_id(), global_position.x, global_position.y
 			])
-		# CORRECTION: this used to claim _discard_node() frees immediately —
-		# it doesn't, it still calls queue_free() (deliberately, to avoid a
-		# separate lambda-capture-freed crash — see GameManager._discard_node's
-		# own doc comment). So this node DOES remain a "zombie" — is_instance_valid()
-		# still true — for the rest of a seek_to_tick() burst, since that loop
-		# never returns control to the engine to flush the deferred free.
-		# That's exactly what _removed (set above, before any of this runs)
-		# now guards against: anything that resolves this enemy later via
-		# instance_from_id() must check _removed, not just is_instance_valid().
 		if is_instance_valid(gm) and gm.has_method("_discard_node"):
 			gm.call("_discard_node", self)
 		else:
@@ -797,6 +758,32 @@ func _die() -> void:
 			if is_instance_valid(_self_ref): _self_ref.queue_free())
 	else:
 		queue_free()
+
+
+func _sfx_for_enemy_type() -> String:
+	# Distinct family SFX for every creature group so kills & abilities sound alive
+	match enemy_type:
+		12, 13, 14, 15, 16, 29:  # SLIME_BLUE, GREEN, PURPLE, FIRE, BLOCK, SPIKE
+			return "enemy_slime"
+		0, 1, 7, 8, 19:          # FLYMAN, WINGMAN, BEE, FLY, LADYBUG
+			return "enemy_bug"
+		3, 9:                    # SPRINGMAN, FROG
+			return "enemy_frog"
+		2, 4, 6, 20, 32:         # SPIKEMAN, SPIKEBALL, BARNACLE, SPIDER, SAW_BLADE
+			return "enemy_spider"
+		23, 24, 25, 26, 27:      # UFO, ALIEN_GREEN, BLUE, PINK, YELLOW
+			return "enemy_alien"
+		10, 11, 17, 18, 28, 33:  # MOUSE, SNAIL, WORM_GREEN, WORM_PINK, CANDY_WORM, LAVA_SNAKE
+			return "enemy_worm"
+		_:                       # BAT, GHOST, CLOUD, SUN, JELLY_FISH
+			return "enemy_bat"
+
+
+func _play_enemy_sfx(sfx_name: String) -> void:
+	if _is_headless: return
+	var gm : Node = _gm_ref if is_instance_valid(_gm_ref) else get_parent()
+	if is_instance_valid(gm) and gm.has_method("play_sfx"):
+		gm.call("play_sfx", sfx_name)
 
 func _get_player() -> Node:
 	if is_instance_valid(_player_ref):
@@ -831,24 +818,21 @@ func _rng_range(a: float, b: float) -> float:
 
 
 
-# Helper to stay within platform X bounds — margin optional (default: at edge)
-# Always tries to build/refresh the cache if not valid, so ground enemies
-# never escape the platform even if setup ran before the shape was ready.
+func _safe_plat_margin(plat_w: float) -> float:
+	var is_big_alien := enemy_type >= 24 and enemy_type <= 27
+	var ratio := 0.24 if is_big_alien else 0.16
+	return clampf(maxf(_vw * 0.028, plat_w * ratio), 10.0, plat_w * 0.38)
+
+
+# Helper to stay within platform X bounds — always uses unified safe margin so
+# ground enemies NEVER step onto the corner pixel and snap back.
 func _clamp_x_to_platform(x: float, margin: float = 0.0) -> float:
-	# Always read live from platform — use global_transform to account for node scale
-	if is_instance_valid(_platform):
-		var ps := _platform.get_node_or_null("CollisionShape2D")
-		if ps and ps.shape:
-			var _lec2 : Vector2 = ps.to_global(Vector2(-ps.shape.size.x * 0.5, 0.0))
-			var _rec2 : Vector2 = ps.to_global(Vector2( ps.shape.size.x * 0.5, 0.0))
-			_plat_left_x       = _lec2.x
-			_plat_right_x      = _rec2.x
-			_plat_bounds_valid = true
-			return clampf(x, _lec2.x + margin, _rec2.x - margin)
-	# Platform ref is stale — use last-known cached bounds if we have them,
-	# otherwise fall back to the viewport so the enemy still can't run away.
-	if _plat_bounds_valid and _plat_right_x > _plat_left_x:
-		return clampf(x, _plat_left_x + margin, _plat_right_x - margin)
+	var b := _get_plat_bounds()
+	if b.y > b.x:
+		var m := maxf(margin, _safe_plat_margin(b.y - b.x))
+		if b.y - b.x <= m * 2.0:
+			return (b.x + b.y) * 0.5
+		return clampf(x, b.x + m, b.y - m)
 	return clampf(x, _vw * 0.04 + margin, _vw * 0.96 - margin)
 
 

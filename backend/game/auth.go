@@ -122,6 +122,12 @@ func newToken() string {
 	return hex.EncodeToString(b)
 }
 
+func (s *Store) NewGuestPlayerID() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return "guest_" + hex.EncodeToString(b)
+}
+
 func (s *Store) CreateSession(playerID, nimiqAddress, deviceID string) (*models.AuthSession, error) {
 	token := newToken()
 	sess := &models.AuthSession{
@@ -134,6 +140,7 @@ func (s *Store) CreateSession(playerID, nimiqAddress, deviceID string) (*models.
 	}
 	data, _ := json.Marshal(sess)
 	err := s.db.Update(func(txn *badger.Txn) error {
+		_ = touchPlayerRegistryTxn(txn, playerID, sess.CreatedAt)
 		return txn.SetEntry(
 			badger.NewEntry([]byte(keyAuthTokenPfx+token), data).WithTTL(sessionTTL + time.Minute),
 		)

@@ -291,32 +291,7 @@ func (s *Server) handleLeaderboard(ctx *fasthttp.RequestCtx) {
 		"offset":      offset,
 		"count":       len(entries),
 		"enabled":     enabled,
-	})
-}
-
-// GET /bj/stats/winners[?limit=10]
-// Geçmiş dönem kazananlarını döner (snapshot edilmiş, admin pay-winners'tan önce).
-func (s *Server) handleLeaderboardWinners(ctx *fasthttp.RequestCtx) {
-	winners, err := s.Store.ListWinners()
-	if err != nil {
-		writeErr(ctx, 500, "db_error")
-		return
-	}
-	if winners == nil {
-		winners = []models.PeriodWinners{}
-	}
-
-	// Opsiyonel limit
-	limit := len(winners)
-	if raw := ctx.QueryArgs().Peek("limit"); len(raw) > 0 {
-		if v, err2 := strconv.Atoi(string(raw)); err2 == nil && v > 0 && v < limit {
-			limit = v
-		}
-	}
-
-	writeJSON(ctx, 200, map[string]any{
-		"winners": winners[:limit],
-		"count":   len(winners),
+		"league":      s.Store.GetWeeklyLeagueStatus(selfPlayerID),
 	})
 }
 

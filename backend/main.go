@@ -279,6 +279,7 @@ func main() {
 	defer db.Close()
 
 	store := game.NewStore(db)
+	store.BackfillPlayerRegistry()
 
 	// Maintenance flags — handled before anything starts serving.
 	for _, arg := range os.Args[1:] {
@@ -341,11 +342,18 @@ func main() {
 	r := router.New()
 	srv.Register(r)
 
-	// Static files — webexport folder (gzip compression enabled)
+	staticRoot := "../webexport"
+	if info, err := os.Stat(staticRoot); err != nil || !info.IsDir() {
+		if info2, err2 := os.Stat("../public/nimjump"); err2 == nil && info2.IsDir() {
+			staticRoot = "../public/nimjump"
+		}
+	}
+
+	// Static files — webexport/nimjump folder (gzip compression enabled)
 	fs := &fasthttp.FS{
-		Root:               "../webexport",
+		Root:               staticRoot,
 		IndexNames:         []string{},
-		GenerateIndexPages: true,
+		GenerateIndexPages: false,
 		Compress:           true,
 		CompressBrotli:     true,
 		CacheDuration:      0,
@@ -492,23 +500,29 @@ func corsMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 		// Sign-In, and Nimiq Hub) needs. Set explicitly rather than omitted so
 		// no upstream proxy/CDN default can silently reintroduce isolation.
 		ctx.Response.Header.Set("Cross-Origin-Opener-Policy", "unsafe-none")
+		ctx.Response.Header.Set("X-Content-Type-Options", "nosniff")
+		ctx.Response.Header.Set("Referrer-Policy", "same-origin")
 
-		// CORS for API endpoints only
-		if len(path) > 8 && path[:8] == "/backend" {
+		// CORS + security gates for /backend/* endpoints
+		if strings.HasPrefix(path, "/backend") {
+			if len(ctx.Request.Body()) > 0 {
+				maxBody := 64 * 1024
+				switch path {
+				case "/backend/submit":
+					maxBody = 2 * 1024 * 1024
+				case "/backend/admin/replay-binary":
+					maxBody = 250 * 1024 * 1024
+				}
+				if len(ctx.Request.Body()) > maxBody {
+					ctx.SetContentType("application/json")
+					ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
+					ctx.SetBodyString(`{"error":"payload_too_large"}`)
+					return
+				}
+			}
 			if strings.HasPrefix(path, "/backend/admin") {
-				// Admin routes use a session cookie (handlers/admin_session.go)
-				// instead of an Authorization header, so credentialed
-				// cross-origin requests need an explicit (not wildcard)
-				// Allow-Origin + Allow-Credentials — browsers refuse "*"
-				// together with credentials. Only matters when the admin app
-				// runs standalone in dev (ADMIN_PORT, not proxied through
-				// this backend); in production the proxy makes everything
-				// same-origin and this reflection is moot. Gated by the same
-				// allowlist as the public API below — reflecting an
-				// arbitrary Origin back with credentials enabled would
-				// otherwise let ANY website ride the admin's session cookie.
 				if origin := string(ctx.Request.Header.Peek("Origin")); origin != "" {
-					if !handlers.IsAllowedOrigin(origin) {
+					if !handlers.IsAllowedRequestOrigin(ctx, origin) {
 						ctx.SetStatusCode(fasthttp.StatusForbidden)
 						ctx.SetBodyString(`{"error":"origin_not_allowed"}`)
 						return
@@ -517,53 +531,20 @@ func corsMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 					ctx.Response.Header.Set("Access-Control-Allow-Credentials", "true")
 				}
 			} else {
-				// Public game API — no wildcard anymore. A real browser
-				// always sends a genuine Origin on cross-origin requests, so
-				// this reliably blocks other websites'/apps' JS from calling
-				// our API even though it can't stop a non-browser script
-				// that simply forges the header (see origin.go's doc
-				// comment — there's no way around that for a public client).
 				if origin := string(ctx.Request.Header.Peek("Origin")); origin != "" {
-					if !handlers.IsAllowedOrigin(origin) {
+					if !handlers.IsAllowedRequestOrigin(ctx, origin) {
 						ctx.SetStatusCode(fasthttp.StatusForbidden)
 						ctx.SetBodyString(`{"error":"origin_not_allowed"}`)
 						return
 					}
 					ctx.Response.Header.Set("Access-Control-Allow-Origin", origin)
+					ctx.Response.Header.Set("Access-Control-Allow-Credentials", "true")
 				}
-				// No Origin header at all (native export, some in-app
-				// WebViews, server-to-server) — nothing to validate or
-				// reflect; falls through to the app-signature check below,
-				// which is the real, always-on gate for this class of
-				// request.
-				//
-				// App-signature check — every real (non-preflight) request
-				// to the public API must carry app_ts/app_sig, a fresh
-				// HMAC computed by the actual game client (see
-				// ApiConfig.gd's sign_url()). This is the one check that
-				// applies uniformly regardless of Origin/WebView/native —
-				// see appsig.go's doc comment for exactly what it does and
-				// doesn't guarantee. Skipped for OPTIONS so CORS preflight
-				// (which browsers send with no say from our own request
-				// code) is never itself blocked by this.
-				// /backend/client-log is exempt: it's a fire-and-forget error
-				// logger called from raw JS in the page's <head> bootstrap
-				// (index.html), before Godot/GDScript (and therefore
-				// ApiConfig.sign_url()) is even running — including it
-				// would mean the one thing meant to catch early bootstrap
-				// failures could never actually be called during them.
-				// Low stakes either way: it's a write-only diagnostic sink,
-				// still behind the Origin check above and the rate limiter.
 				if string(ctx.Method()) != "OPTIONS" && path != "/backend/client-log" {
 					ts := string(ctx.QueryArgs().Peek("app_ts"))
 					sig := string(ctx.QueryArgs().Peek("app_sig"))
 					switch handlers.VerifyAppSignature(path, ts, sig) {
 					case handlers.AppSigClockSkew:
-						// A real client, correct secret, just a wrong system
-						// clock — tell it exactly that (distinct error code)
-						// so the game can show one clear, actionable toast
-						// instead of a generic "network error" (see
-						// ApiConfig.gd's wrap_completed()).
 						ctx.SetStatusCode(fasthttp.StatusForbidden)
 						ctx.SetBodyString(`{"error":"clock_skew"}`)
 						return

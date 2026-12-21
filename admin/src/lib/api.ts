@@ -569,6 +569,12 @@ export interface AppConfig {
   // this — it only controls the flagging/review threshold. undefined = 0%
   // default (exact match required). See backend/game/appconfig.go.
   score_mismatch_tolerance_percent?: number;
+  // Daily Boss Bounty quest NIM reward (default 35) and per-boss-kill NIM drop
+  // in verified runs (default 5). 0 disables NIM payout for that reward.
+  boss_bounty_reward_nim?: number;
+  boss_kill_reward_nim?: number;
+  boss_bounty_default_reward_nim?: number;
+  boss_kill_default_reward_nim?: number;
 }
 
 export async function fetchAppConfig(): Promise<AppConfig> {
@@ -588,6 +594,8 @@ export async function saveAppConfig(patch: Partial<{
   max_reward_accounts_per_ip: number;
   vs_fee_percent: number;
   score_mismatch_tolerance_percent: number;
+  boss_bounty_reward_nim: number;
+  boss_kill_reward_nim: number;
 }>): Promise<AppConfig> {
   const r = await fetch(`${BASE}/backend/admin/config`, {
     method: "POST",

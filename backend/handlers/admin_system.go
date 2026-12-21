@@ -20,9 +20,25 @@ import (
 )
 
 // GET /backend/admin/config — current app config (leaderboard toggles,
-// update lock state, etc).
+// update lock state, economy & boss rewards, etc).
 func (s *Server) handleAdminGetConfig(ctx *fasthttp.RequestCtx) {
-	writeJSON(ctx, 200, s.Store.GetAppConfig())
+	cfg := s.Store.GetAppConfig()
+	writeJSON(ctx, 200, map[string]any{
+		"daily_leaderboard_enabled":       cfg.DailyLeaderboardEnabled,
+		"weekly_leaderboard_enabled":      cfg.WeeklyLeaderboardEnabled,
+		"update_active":                   cfg.UpdateActive,
+		"daily_earn_cap_nim":              s.Store.DailyCapNIM(""),
+		"coin_nim_rate":                   s.Store.CoinNIMRate(),
+		"streak_reward_base_nim":          s.Store.StreakRewardBaseNIM(),
+		"streak_reward_extra_per_day_nim": s.Store.StreakRewardExtraPerDayNIM(),
+		"streak_reward_max_nim":           s.Store.StreakRewardMaxNIM(),
+		"max_reward_accounts_per_ip":      s.Store.MaxRewardAccountsPerIP(),
+		"score_mismatch_tolerance_percent": s.Store.ScoreMismatchTolerance() * 100.0,
+		"boss_bounty_reward_nim":          s.Store.BossBountyRewardNIM(),
+		"boss_kill_reward_nim":            s.Store.BossKillRewardNIM(),
+		"boss_bounty_default_reward_nim":  game.DefaultBossBountyRewardNIM,
+		"boss_kill_default_reward_nim":    game.DefaultBossKillRewardNIM,
+	})
 }
 
 // POST /backend/admin/config — update leaderboard toggles / earn caps.
@@ -48,13 +64,12 @@ func (s *Server) handleAdminSetConfig(ctx *fasthttp.RequestCtx) {
 		// MaxRewardAccountsPerIP — see game/ip_reward_guard.go. Minimum 1
 		// enforced (0 would mean "block every claim from every IP").
 		MaxRewardAccountsPerIP *int `json:"max_reward_accounts_per_ip"`
-		// VSFeePercent — system fee % taken from a VS pot (0..100). 0 is valid
-		// (no fee), so it's a pointer like the streak knobs.
-		VSFeePercent *float64 `json:"vs_fee_percent"`
 		// ScoreMismatchTolerancePercent — see AppConfig's doc comment. 0 (exact
 		// match) is valid and is the default, so this is a pointer like the
-		// streak/VS-fee knobs above — must accept an explicit 0, not just >0.
+		// streak knobs above — must accept an explicit 0, not just >0.
 		ScoreMismatchTolerancePercent *float64 `json:"score_mismatch_tolerance_percent"`
+		BossBountyRewardNIM           *float64 `json:"boss_bounty_reward_nim"`
+		BossKillRewardNIM             *float64 `json:"boss_kill_reward_nim"`
 	}
 	if err := json.Unmarshal(ctx.PostBody(), &req); err != nil {
 		writeErr(ctx, 400, "bad_json")
@@ -85,20 +100,24 @@ func (s *Server) handleAdminSetConfig(ctx *fasthttp.RequestCtx) {
 	if req.MaxRewardAccountsPerIP != nil && *req.MaxRewardAccountsPerIP >= 1 {
 		cfg.MaxRewardAccountsPerIP = req.MaxRewardAccountsPerIP
 	}
-	if req.VSFeePercent != nil && *req.VSFeePercent >= 0 && *req.VSFeePercent <= 100 {
-		cfg.VSFeePercent = req.VSFeePercent
-	}
 	if req.ScoreMismatchTolerancePercent != nil && *req.ScoreMismatchTolerancePercent >= 0 && *req.ScoreMismatchTolerancePercent <= 100 {
 		cfg.ScoreMismatchTolerancePercent = req.ScoreMismatchTolerancePercent
+	}
+	if req.BossBountyRewardNIM != nil && *req.BossBountyRewardNIM >= 0 {
+		cfg.BossBountyRewardNIM = req.BossBountyRewardNIM
+	}
+	if req.BossKillRewardNIM != nil && *req.BossKillRewardNIM >= 0 {
+		cfg.BossKillRewardNIM = req.BossKillRewardNIM
 	}
 	if err := s.Store.SaveAppConfig(cfg); err != nil {
 		writeErr(ctx, 500, "save_error")
 		return
 	}
-	log.Printf("[ADMIN] config updated: daily=%v weekly=%v daily_earn_cap_nim=%.4f coin_nim_rate=%.6f streak_base=%v streak_extra=%v streak_max=%v max_accounts_per_ip=%v score_mismatch_tolerance_pct=%v",
-		cfg.DailyLeaderboardEnabled, cfg.WeeklyLeaderboardEnabled, cfg.DailyEarnCapNIM, cfg.CoinNIMRate,
+	log.Printf("[ADMIN] config updated: daily=%v weekly=%v daily_earn_cap_nim=%.4f coin_nim_rate=%.6f boss_bounty=%.4f boss_kill=%.4f streak_base=%v streak_extra=%v streak_max=%v max_accounts_per_ip=%v score_mismatch_tolerance_pct=%v",
+		cfg.DailyLeaderboardEnabled, cfg.WeeklyLeaderboardEnabled, s.Store.DailyCapNIM(""), s.Store.CoinNIMRate(),
+		s.Store.BossBountyRewardNIM(), s.Store.BossKillRewardNIM(),
 		cfg.StreakRewardBaseNIM, cfg.StreakRewardExtraPerDayNIM, cfg.StreakRewardMaxNIM, cfg.MaxRewardAccountsPerIP, cfg.ScoreMismatchTolerancePercent)
-	writeJSON(ctx, 200, cfg)
+	s.handleAdminGetConfig(ctx)
 }
 
 // GET /backend/admin/leaderboard — same data/params as the public
@@ -224,7 +243,11 @@ func (s *Server) handleAdminCountryBreakdown(ctx *fasthttp.RequestCtx) {
 // (game/quest.go questPool), each with its default reward and the current
 // effective reward (default, unless an admin override is active).
 func (s *Server) handleAdminQuestPool(ctx *fasthttp.RequestCtx) {
-	writeJSON(ctx, 200, map[string]any{"quests": s.Store.QuestPoolWithOverrides()})
+	writeJSON(ctx, 200, map[string]any{
+		"quests":                         s.Store.QuestPoolWithOverrides(),
+		"boss_bounty_reward_nim":         s.Store.BossBountyRewardNIM(),
+		"boss_bounty_default_reward_nim": game.DefaultBossBountyRewardNIM,
+	})
 }
 
 // POST /backend/admin/quest-reward

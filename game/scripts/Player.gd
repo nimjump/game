@@ -80,6 +80,14 @@ var _overlay_wing_r   : Sprite2D
 var _overlay_bubble   : Sprite2D
 var _overlay_flame    : Sprite2D
 var _overlay_flame_r  : Sprite2D
+var _overlay_boots_l  : Sprite2D
+var _overlay_boots_r  : Sprite2D
+var _overlay_boot_flame_l : Sprite2D
+var _overlay_boot_flame_r : Sprite2D
+var _overlay_magnet   : Node2D
+var _overlay_speed    : Node2D
+var _overlay_star_ring: Node2D
+var _overlay_star_sprs: Array[Sprite2D] = []
 var _flame_timer      := 0.0
 var _flame_visible    := true
 # Cached overlay state — only write visible/flip when changed
@@ -87,7 +95,11 @@ var _ov_jet    := false
 var _ov_wings  := false
 var _ov_shield := false
 var _ov_flame  := true
-# GL-01: cached glow state — 0=off, 1=jetpack, 2=shield, to avoid per-frame modulate+scale writes
+var _ov_boots  := false
+var _ov_magnet := false
+var _ov_speed  := false
+var _ov_star   := false
+# GL-01: cached glow state — 0=off, 1=jetpack, 2=wings/shield
 var _glow_state  : int = 0
 # OV-01: cached powerup type flags — avoids powerup_type == "jetpack"/"wings" string compare every frame
 var _powerup_is_jetpack := false
@@ -129,7 +141,15 @@ var _sb  := 19.0
 var _speed_boost       := false
 var _jump_boost        := false
 var _speed_boost_timer := 0.0
+var _speed_boost_tmax  := 6.0
 var _jump_boost_timer  := 0.0
+var _jump_boost_tmax   := 8.0
+var _magnet_active     := false
+var _magnet_timer      := 0.0
+var _magnet_tmax       := 8.0
+var _star_active       := false
+var _star_timer        := 0.0
+var _star_tmax         := 7.0
 const BOOST_DURATION   := 6.0
 
 # ── DEBUG: God Mode ──────────────────────────────────────────
@@ -143,16 +163,23 @@ var _h_key_held       := false
 var _show_hitbox      := false
 var _hitbox_overlay_node : Node = null
 
+const _TEX_PWR_BOOTS  := preload("res://assets/cosmetics/shoes/shoes_rocket.png")
+const _TEX_BOOT_FLAME := preload("res://assets/particles/flame.png")
+const _TEX_PWR_MAGNET := preload("res://assets/items/powerup_magnet.png")
+const _TEX_PWR_SPEED  := preload("res://assets/items/powerup_speed.png")
+const _TEX_PWR_STAR   := preload("res://assets/items/powerup_star.png")
+const _BOOT_BASE_SCALE := Vector2.ONE
+
 class _HitboxOverlay extends Node2D:
 	var _player : Node
 	func _init(p: Node) -> void:
 		_player = p
 	func _process(_d: float) -> void:
+		if not is_instance_valid(_player):
+			return
+		if not _player._show_hitbox:
+			return
 		queue_redraw()
-		if Input.is_key_pressed(KEY_H):
-			var col := _player.get_node_or_null("PlayerCollision")
-			if col and col.shape is CapsuleShape2D:
-				print("[HITBOX] radius=", col.shape.radius, " height=", col.shape.height, " pos=", col.position)
 	func _draw() -> void:
 		if not is_instance_valid(_player): return
 		if not _player.get("_show_hitbox"): return
@@ -166,6 +193,37 @@ class _HitboxOverlay extends Node2D:
 		draw_rect(Rect2(-hw, -hh, hw * 2.0, hh * 2.0), Color(0.2, 0.6, 1.0, 1.0), false, 2.0)
 		# Düşman AABB — yeşil (aynı boyut)
 		draw_rect(Rect2(-hw, -hh, hw * 2.0, hh * 2.0), c, false, 1.0)
+
+class _MagnetAuraOverlay extends Node2D:
+	var active_time : float = 0.0
+	func _draw() -> void:
+		if not visible: return
+		var t := active_time
+		for ring_i in 2:
+			var r : float = 25.0 + float(ring_i) * 8.0 + sin(t * 5.0 + float(ring_i)) * 2.0
+			var a0 : float = t * (2.8 if ring_i == 0 else -2.2) + float(ring_i) * PI
+			var col : Color = Color(0.28, 0.92, 1.0, 0.72) if ring_i == 0 else Color(1.0, 0.32, 0.72, 0.65)
+			draw_arc(Vector2.ZERO, r, a0, a0 + 1.25, 10, col, 2.4, false)
+			draw_arc(Vector2.ZERO, r, a0 + PI, a0 + PI + 1.25, 10, col, 2.4, false)
+
+class _SpeedStreakOverlay extends Node2D:
+	var active_time : float = 0.0
+	var dir_sign    : float = 1.0
+	func _draw() -> void:
+		if not visible: return
+		var t := active_time
+		for i in 3:
+			var phase := fmod(t * 6.0 + float(i) * 0.33, 1.0)
+			var bx : float = -dir_sign * (15.0 + phase * 18.0)
+			var by : float = -12.0 + float(i) * 11.0
+			var a  : float = (1.0 - phase) * 0.85
+			var col := Color(0.35, 0.92, 1.0, a) if (i % 2 == 0) else Color(1.0, 0.88, 0.32, a)
+			var pts := PackedVector2Array([
+				Vector2(bx, by - 4.0),
+				Vector2(bx + dir_sign * 7.0, by),
+				Vector2(bx, by + 4.0),
+			])
+			draw_polyline(pts, col, 2.4, true)
 
 var _drunk_ghost_timer := 0.0
 const DRUNK_GHOST_INTERVAL := 0.08   
@@ -257,8 +315,20 @@ var _cam_ref          : Camera2D = null
 # Until real art exists for a slot, ResourceLoader.exists() is false and the
 # sprite just stays invisible with no texture — nothing to do here once the
 # assets are dropped in, set_cosmetics() picks them up automatically.
-var _cosmetic_sprites  : Dictionary = {}   # slot(String) -> Sprite2D
-var _equipped_cosmetics : Dictionary = {}  # slot(String) -> item_id(String), last applied
+var _cosmetic_sprites     : Dictionary = {}   # slot(String) -> Sprite2D (outfit/glasses/hat)
+var _cosmetic_outfit_back : Sprite2D = null   # Back layer (z=-1) for capes/cloaks
+var _cosmetic_shoes_l     : Sprite2D = null   # Left boot half (tracks stand/walk/jump feet)
+var _cosmetic_shoes_r     : Sprite2D = null   # Right boot half (tracks stand/walk/jump feet)
+var _equipped_cosmetics   : Dictionary = {}   # slot(String) -> item_id(String), last applied
+var _festive_hat          : Sprite2D   = null # Cozy New Year Santa hat sprite (shown when no wardrobe hat equipped)
+
+# Exact local pixel offsets relative to the 150x271 bunny sprite center (75.0, 135.5)
+const _COS_Y_OUTFIT_BACK := 224.0 - 135.5
+const _COS_Y_OUTFIT      := 226.0 - 135.5
+const _COS_Y_SHOES       := 258.0 - 135.5
+const _COS_Y_GLASSES     := 175.0 - 135.5
+const _COS_Y_HAT         := 108.0 - 135.5
+const _COS_Y_HALO        :=  55.0 - 135.5
 
 static var _dust_tex  : ImageTexture = null
 static var _trail_tex : ImageTexture = null
@@ -392,41 +462,91 @@ func _ready() -> void:
 	_overlay_flame_r = _make_overlay("res://assets/particles/flame.png",
 		Vector2( 13.0, 35.0),
 		Vector2(0.30, 0.30), -1)
+	# Super Boots attach directly to _anim_sprite using the sculpted Rocket Sneaker pair
+	# split into left & right 52x38 AtlasTextures — exact same anchor geometry as cosmetic shoes.
+	var _btw := float(_TEX_PWR_BOOTS.get_width())
+	var _bth := float(_TEX_PWR_BOOTS.get_height())
+	var _bhw := floorf(_btw * 0.5)
+	var _boot_at_l := AtlasTexture.new()
+	_boot_at_l.atlas = _TEX_PWR_BOOTS
+	_boot_at_l.region = Rect2(0.0, 0.0, _bhw, _bth)
+	var _boot_at_r := AtlasTexture.new()
+	_boot_at_r.atlas = _TEX_PWR_BOOTS
+	_boot_at_r.region = Rect2(_bhw, 0.0, _btw - _bhw, _bth)
 
-	# Cosmetic overlay slots — created empty (no texture) up front; equipping
-	# just swaps texture/visibility later via set_cosmetics(), same pattern
-	# as _make_overlay() above. Anchor offsets are relative to the sprite's
-	# own vertical layout (_st=top, _sy=center, _sb=bottom) so they scale
-	# with screen size automatically like everything else here.
-	#
-	# BUG FIX: these fractions were measured against the character sprite's
-	# NOMINAL texture height (271px) as if content filled the whole canvas,
-	# but the actual bunnyN/*.png art has ~70px of transparent headroom
-	# above the ears (content bbox starts at y=70/271 ≈ 0.26, not y=0) —
-	# nobody caught this because no real cosmetic art existed yet to render
-	# through these slots. Measured against the actual pixels (numpy bbox +
-	# darkest-pixel scan for the eyes) on bunny1/stand.png:
-	#   - eyes sit at y=169-189/271 ≈ 0.62-0.70 (center ≈0.66), but the old
-	#     glasses fraction (0.24) landed entirely in the empty headroom
-	#     above the character — glasses would float in mid-air.
-	#   - the belly/torso sits below the face (which itself runs to ≈0.70),
-	#     so an outfit sprite tall enough to cover the torso needs its
-	#     center lower still (≈0.80) to clear the face instead of
-	#     overlapping it — the old outfit offset (_sy, the CENTER of the
-	#     nominal 271px canvas, i.e. fraction 0.5) sat well above the torso,
-	#     across the face, for the same headroom reason.
-	#   - hat (0.06) and shoes (_sb - _sh*0.04 ≈ fraction 0.96) were already
-	#     fine as anchor POINTS — a hat is expected to span from that high
-	#     anchor down into the headroom to meet the head (tall hat art, not
-	#     a short one), and shoes/feet really do sit right at the bottom
-	#     (content bbox bottom = 271/271 = 1.0). Left unchanged.
-	_cosmetic_sprites["shoes"]   = _make_overlay("", Vector2(0, _sb - _sh * 0.04), Vector2(_sc, _sc), -1)
-	_cosmetic_sprites["outfit"]  = _make_overlay("", Vector2(0, _st + _sh * 0.80), Vector2(_sc, _sc), 1)
-	_cosmetic_sprites["glasses"] = _make_overlay("", Vector2(0, _st + _sh * 0.66), Vector2(_sc, _sc), 2)
-	_cosmetic_sprites["hat"]     = _make_overlay("", Vector2(0, _st + _sh * 0.06), Vector2(_sc, _sc), 3)
+	_overlay_boots_l = _make_cosmetic_child(Vector2(-26.0, _COS_Y_SHOES), 2)
+	_overlay_boots_l.texture = _boot_at_l
+	_overlay_boots_l.scale   = _BOOT_BASE_SCALE
+	_overlay_boots_l.flip_h  = false
+	_overlay_boot_flame_l = Sprite2D.new()
+	_overlay_boot_flame_l.texture = _TEX_BOOT_FLAME
+	_overlay_boot_flame_l.position = Vector2(0.0, 21.0)
+	_overlay_boot_flame_l.scale = Vector2(0.28, 0.28)
+	_overlay_boot_flame_l.z_index = -1
+	_overlay_boot_flame_l.z_as_relative = true
+	_overlay_boots_l.add_child(_overlay_boot_flame_l)
+
+	_overlay_boots_r = _make_cosmetic_child(Vector2( 26.0, _COS_Y_SHOES), 2)
+	_overlay_boots_r.texture = _boot_at_r
+	_overlay_boots_r.scale   = _BOOT_BASE_SCALE
+	_overlay_boots_r.flip_h  = false
+	_overlay_boot_flame_r = Sprite2D.new()
+	_overlay_boot_flame_r.texture = _TEX_BOOT_FLAME
+	_overlay_boot_flame_r.position = Vector2(0.0, 21.0)
+	_overlay_boot_flame_r.scale = Vector2(0.28, 0.28)
+	_overlay_boot_flame_r.z_index = -1
+	_overlay_boot_flame_r.z_as_relative = true
+	_overlay_boots_r.add_child(_overlay_boot_flame_r)
+
+	_overlay_magnet = _MagnetAuraOverlay.new()
+	_overlay_magnet.position = Vector2(0, _sy)
+	_overlay_magnet.z_index = 4
+	_overlay_magnet.visible = false
+	var _mag_badge := Sprite2D.new()
+	_mag_badge.texture = _TEX_PWR_MAGNET
+	_mag_badge.position = Vector2(21.0, 2.0)
+	_mag_badge.scale = Vector2(0.22, 0.22)
+	_overlay_magnet.add_child(_mag_badge)
+	add_child(_overlay_magnet)
+
+	_overlay_speed = _SpeedStreakOverlay.new()
+	_overlay_speed.position = Vector2(0, _sy)
+	_overlay_speed.z_index = 4
+	_overlay_speed.visible = false
+	var _spd_badge := Sprite2D.new()
+	_spd_badge.texture = _TEX_PWR_SPEED
+	_spd_badge.position = Vector2(-19.0, -4.0)
+	_spd_badge.scale = Vector2(0.20, 0.20)
+	_overlay_speed.add_child(_spd_badge)
+	add_child(_overlay_speed)
+
+	_overlay_star_ring = Node2D.new()
+	_overlay_star_ring.position = Vector2(0, _sy)
+	_overlay_star_ring.z_index = 4
+	_overlay_star_ring.visible = false
+	add_child(_overlay_star_ring)
+	for _s_idx in 3:
+		var _st_spr := Sprite2D.new()
+		_st_spr.texture = _TEX_PWR_STAR
+		_st_spr.scale = Vector2(0.15, 0.15)
+		_overlay_star_ring.add_child(_st_spr)
+		_overlay_star_sprs.append(_st_spr)
+
+	# Attach cosmetics directly to _anim_sprite so they inherit exact bunny scale,
+	# lobby resize (0.28), and jump/landing squash-stretch automatically.
+	_cosmetic_outfit_back        = _make_cosmetic_child(Vector2(0.0, _COS_Y_OUTFIT_BACK), -1)
+	_cosmetic_sprites["outfit"]  = _make_cosmetic_child(Vector2(0.0, _COS_Y_OUTFIT),       1)
+	_cosmetic_shoes_l            = _make_cosmetic_child(Vector2(-26.0, _COS_Y_SHOES),      2)
+	_cosmetic_shoes_r            = _make_cosmetic_child(Vector2( 26.0, _COS_Y_SHOES),      2)
+	_cosmetic_sprites["glasses"] = _make_cosmetic_child(Vector2(0.0, _COS_Y_GLASSES),      3)
+	_cosmetic_sprites["hat"]     = _make_cosmetic_child(Vector2(0.0, _COS_Y_HAT),          4)
+	_festive_hat                 = _make_cosmetic_child(Vector2(0.0, _COS_Y_HAT),          4)
+	if ResourceLoader.exists("res://assets/cosmetics/hat/hat_santa.svg"):
+		_festive_hat.texture = load("res://assets/cosmetics/hat/hat_santa.svg")
+	_festive_hat.visible = NewYearTheme.enabled
 
 	_glow_spr = Sprite2D.new()
-	_glow_spr.z_index = -1
+	_glow_spr.z_index = -2
 	_glow_spr.visible = false
 	var glow_sz := int(_vw * 0.107)
 	if _glow_tex_cache == null or _glow_tex_size != glow_sz:
@@ -549,6 +669,21 @@ func _make_overlay(path: String, offset: Vector2, sc: Vector2, z: int = 1) -> Sp
 	return spr
 
 
+func _make_cosmetic_child(offset: Vector2, z: int) -> Sprite2D:
+	var spr := Sprite2D.new()
+	spr.position      = offset
+	spr.scale         = Vector2.ONE
+	spr.visible       = false
+	spr.z_index       = z
+	spr.z_as_relative = true
+	spr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	if is_instance_valid(_anim_sprite):
+		_anim_sprite.add_child(spr)
+	else:
+		add_child(spr)
+	return spr
+
+
 ## Apply the player's equipped cosmetics (called by whoever owns the
 ## purchase/equip UI — CustomizePanel.gd — right after a successful equip
 ## call, and once on menu/game start once the backend catalog response
@@ -557,11 +692,70 @@ func _make_overlay(path: String, offset: Vector2, sc: Vector2, z: int = 1) -> Sp
 ## with a partial or even empty dictionary at any time.
 func set_cosmetics(equipped: Dictionary) -> void:
 	if _is_headless: return
-	for slot in _cosmetic_sprites.keys():
+	for slot in ["hat", "glasses", "outfit", "shoes"]:
 		var item_id : String = str(equipped.get(slot, ""))
-		if _equipped_cosmetics.get(slot, "") == item_id: continue
+		if _equipped_cosmetics.get(slot, "") == item_id:
+			continue
 		_equipped_cosmetics[slot] = item_id
-		var spr : Sprite2D = _cosmetic_sprites[slot]
+
+		if slot == "shoes":
+			if item_id == "":
+				if is_instance_valid(_cosmetic_shoes_l): _cosmetic_shoes_l.visible = false; _cosmetic_shoes_l.texture = null
+				if is_instance_valid(_cosmetic_shoes_r): _cosmetic_shoes_r.visible = false; _cosmetic_shoes_r.texture = null
+				continue
+			var spath := "res://assets/cosmetics/shoes/%s.png" % item_id
+			if ResourceLoader.exists(spath):
+				var stex : Texture2D = load(spath)
+				if stex != null:
+					var tw := float(stex.get_width())
+					var th := float(stex.get_height())
+					var hw := floorf(tw * 0.5)
+					var at_l := AtlasTexture.new()
+					at_l.atlas = stex
+					at_l.region = Rect2(0.0, 0.0, hw, th)
+					var at_r := AtlasTexture.new()
+					at_r.atlas = stex
+					at_r.region = Rect2(hw, 0.0, tw - hw, th)
+					if is_instance_valid(_cosmetic_shoes_l):
+						_cosmetic_shoes_l.texture = at_l
+						_cosmetic_shoes_l.visible = not _jump_boost
+					if is_instance_valid(_cosmetic_shoes_r):
+						_cosmetic_shoes_r.texture = at_r
+						_cosmetic_shoes_r.visible = not _jump_boost
+			else:
+				if is_instance_valid(_cosmetic_shoes_l): _cosmetic_shoes_l.visible = false; _cosmetic_shoes_l.texture = null
+				if is_instance_valid(_cosmetic_shoes_r): _cosmetic_shoes_r.visible = false; _cosmetic_shoes_r.texture = null
+			continue
+
+		if slot == "outfit":
+			var spr_front : Sprite2D = _cosmetic_sprites.get("outfit")
+			if item_id == "":
+				if is_instance_valid(_cosmetic_outfit_back): _cosmetic_outfit_back.visible = false; _cosmetic_outfit_back.texture = null
+				if is_instance_valid(spr_front): spr_front.visible = false; spr_front.texture = null
+				continue
+			var base_path  := "res://assets/cosmetics/outfit/%s.png" % item_id
+			var front_path := "res://assets/cosmetics/outfit/%s_front.png" % item_id
+			if ResourceLoader.exists(front_path) and ResourceLoader.exists(base_path):
+				# Layered back cape/cloak behind bunny + front collar/clasp in front
+				if is_instance_valid(_cosmetic_outfit_back):
+					_cosmetic_outfit_back.texture = load(base_path)
+					_cosmetic_outfit_back.visible = true
+				if is_instance_valid(spr_front):
+					spr_front.texture = load(front_path)
+					spr_front.visible = true
+			elif ResourceLoader.exists(base_path):
+				if is_instance_valid(_cosmetic_outfit_back):
+					_cosmetic_outfit_back.visible = false
+					_cosmetic_outfit_back.texture = null
+				if is_instance_valid(spr_front):
+					spr_front.texture = load(base_path)
+					spr_front.visible = true
+			else:
+				if is_instance_valid(_cosmetic_outfit_back): _cosmetic_outfit_back.visible = false; _cosmetic_outfit_back.texture = null
+				if is_instance_valid(spr_front): spr_front.visible = false; spr_front.texture = null
+			continue
+
+		var spr : Sprite2D = _cosmetic_sprites.get(slot)
 		if not is_instance_valid(spr): continue
 		if item_id == "":
 			spr.visible = false
@@ -572,11 +766,88 @@ func set_cosmetics(equipped: Dictionary) -> void:
 			spr.texture = load(path)
 			spr.visible = true
 		else:
-			# Item is equipped but no art dropped in yet for it — stay
-			# invisible instead of erroring; will appear automatically
-			# once the PNG exists at this path.
 			spr.texture = null
 			spr.visible = false
+	_sync_cosmetic_anim_pose()
+
+
+func _sync_cosmetic_anim_pose() -> void:
+	if _is_headless or not is_instance_valid(_anim_sprite):
+		return
+	var anim := _anim_sprite.animation
+	var frm  := _anim_sprite.frame
+	var fh   := _anim_sprite.flip_h
+	var dy   := 0.0
+	if anim == "jump":
+		dy = 20.0
+	elif anim == "hurt":
+		dy = 27.0
+	elif anim == "ready":
+		dy = 10.0
+	elif anim == "walk" and frm == 1:
+		dy = -7.0
+
+	var hat_base_y := _COS_Y_HALO if str(_equipped_cosmetics.get("hat", "")) == "hat_halo" else _COS_Y_HAT
+	if is_instance_valid(_cosmetic_outfit_back):
+		_cosmetic_outfit_back.position = Vector2(0.0, _COS_Y_OUTFIT_BACK + dy)
+		_cosmetic_outfit_back.flip_h = fh
+	var spr_out : Sprite2D = _cosmetic_sprites.get("outfit")
+	if is_instance_valid(spr_out):
+		spr_out.position = Vector2(0.0, _COS_Y_OUTFIT + dy)
+		spr_out.flip_h = fh
+	var spr_gl : Sprite2D = _cosmetic_sprites.get("glasses")
+	if is_instance_valid(spr_gl):
+		spr_gl.position = Vector2(0.0, _COS_Y_GLASSES + dy)
+		spr_gl.flip_h = fh
+	var spr_hat : Sprite2D = _cosmetic_sprites.get("hat")
+	if is_instance_valid(spr_hat):
+		spr_hat.position = Vector2(0.0, hat_base_y + dy)
+		spr_hat.flip_h = fh
+	if is_instance_valid(_festive_hat):
+		var has_custom_hat : bool = str(_equipped_cosmetics.get("hat", "")) != ""
+		_festive_hat.visible = NewYearTheme.enabled and not has_custom_hat
+		_festive_hat.position = Vector2(0.0, _COS_Y_HAT + dy)
+		_festive_hat.flip_h = fh
+
+	# Split boots track exact foot coordinates across stand, walk, ready, jump, hurt
+	if is_instance_valid(_cosmetic_shoes_l) and is_instance_valid(_cosmetic_shoes_r):
+		if anim == "jump" or anim == "hurt":
+			_cosmetic_shoes_l.position = Vector2(-55.0, _COS_Y_SHOES + 2.0)
+			_cosmetic_shoes_l.rotation = deg_to_rad(25.0)
+			_cosmetic_shoes_r.position = Vector2( 55.0, _COS_Y_SHOES + 2.0)
+			_cosmetic_shoes_r.rotation = deg_to_rad(-25.0)
+		elif anim == "walk" and frm == 1:
+			_cosmetic_shoes_l.position = Vector2(-15.0, _COS_Y_SHOES - 1.0)
+			_cosmetic_shoes_l.rotation = 0.0
+			_cosmetic_shoes_r.position = Vector2( 15.0, _COS_Y_SHOES - 1.0)
+			_cosmetic_shoes_r.rotation = 0.0
+		else:
+			_cosmetic_shoes_l.position = Vector2(-26.0, _COS_Y_SHOES)
+			_cosmetic_shoes_l.rotation = 0.0
+			_cosmetic_shoes_r.position = Vector2( 26.0, _COS_Y_SHOES)
+			_cosmetic_shoes_r.rotation = 0.0
+
+	# Super Boots powerup tracks the exact same bunny leg/foot animation poses as cosmetic shoes
+	if is_instance_valid(_overlay_boots_l) and is_instance_valid(_overlay_boots_r):
+		if anim == "jump" or anim == "hurt":
+			_overlay_boots_l.position = Vector2(-55.0, _COS_Y_SHOES + 2.0)
+			_overlay_boots_l.rotation = deg_to_rad(25.0)
+			_overlay_boots_r.position = Vector2( 55.0, _COS_Y_SHOES + 2.0)
+			_overlay_boots_r.rotation = deg_to_rad(-25.0)
+		elif anim == "walk" and frm == 1:
+			_overlay_boots_l.position = Vector2(-15.0, _COS_Y_SHOES - 1.0)
+			_overlay_boots_l.rotation = 0.0
+			_overlay_boots_r.position = Vector2( 15.0, _COS_Y_SHOES - 1.0)
+			_overlay_boots_r.rotation = 0.0
+		else:
+			_overlay_boots_l.position = Vector2(-26.0, _COS_Y_SHOES)
+			_overlay_boots_l.rotation = 0.0
+			_overlay_boots_r.position = Vector2( 26.0, _COS_Y_SHOES)
+			_overlay_boots_r.rotation = 0.0
+
+
+func get_cosmetics() -> Dictionary:
+	return _equipped_cosmetics.duplicate()
 
 
 ## DEBUG: set overlay offsets at runtime
@@ -627,6 +898,7 @@ func _run_idle_loop() -> void:
 	if _initialized or is_dead: return
 	_anim_sprite.scale = Vector2(0.28, 0.28)
 	_anim_sprite.play("stand")
+	_sync_cosmetic_anim_pose()
 	var tw := create_tween()
 	if not tw: return
 	_idle_tween = tw
@@ -635,6 +907,7 @@ func _run_idle_loop() -> void:
 	tw.tween_callback(func():
 		if not _initialized and not is_dead:
 			_anim_sprite.play("ready")
+			_sync_cosmetic_anim_pose()
 	)
 	tw.tween_interval(0.7)
 	tw.tween_callback(func():
@@ -701,6 +974,7 @@ func activate() -> void:
 	if !_is_headless:
 		_anim_sprite.scale = Vector2(0.28, 0.28)
 		_anim_sprite.play("stand")
+		_sync_cosmetic_anim_pose()
 
 
 ## Called when returning to lobby after a replay ends.
@@ -728,6 +1002,7 @@ func reset_to_idle() -> void:
 		_anim_sprite.stop()
 		_anim_sprite.play("stand")
 		_anim_sprite.set_frame_and_progress(0, 0.0)
+		_sync_cosmetic_anim_pose()
 	# BUG FIX ("watched a replay, went back to the lobby, character is
 	# sitting there with a jetpack still attached"): _update_overlays_visual()
 	# — the function that actually turns the jetpack/wings/shield/flame
@@ -750,19 +1025,41 @@ func reset_to_idle() -> void:
 	_powerup_is_wings    = false
 	has_shield           = false
 	_speed_boost         = false
+	_speed_boost_timer   = 0.0
+	_speed_boost_tmax    = BOOST_DURATION
 	_jump_boost          = false
+	_jump_boost_timer    = 0.0
+	_jump_boost_tmax     = 8.0
+	_magnet_active       = false
+	_magnet_timer        = 0.0
+	_magnet_tmax         = 8.0
+	_star_active         = false
+	_star_timer          = 0.0
+	_star_tmax           = 7.0
 	_ov_jet    = false
 	_ov_wings  = false
 	_ov_shield = false
 	_ov_flame  = false
+	_ov_boots  = false
+	_ov_magnet = false
+	_ov_speed  = false
+	_ov_star   = false
 	_glow_state = 0
-	if is_instance_valid(_overlay_jetpack): _overlay_jetpack.visible = false
-	if is_instance_valid(_overlay_wing_l):  _overlay_wing_l.visible  = false
-	if is_instance_valid(_overlay_wing_r):  _overlay_wing_r.visible  = false
-	if is_instance_valid(_overlay_bubble):  _overlay_bubble.visible  = false
-	if is_instance_valid(_overlay_flame):   _overlay_flame.visible   = false
-	if is_instance_valid(_overlay_flame_r): _overlay_flame_r.visible = false
-	if is_instance_valid(_glow_spr):        _glow_spr.visible        = false
+	if is_instance_valid(_overlay_jetpack):   _overlay_jetpack.visible   = false
+	if is_instance_valid(_overlay_wing_l):    _overlay_wing_l.visible    = false
+	if is_instance_valid(_overlay_wing_r):    _overlay_wing_r.visible    = false
+	if is_instance_valid(_overlay_bubble):    _overlay_bubble.visible    = false
+	if is_instance_valid(_overlay_flame):     _overlay_flame.visible     = false
+	if is_instance_valid(_overlay_flame_r):   _overlay_flame_r.visible   = false
+	if is_instance_valid(_overlay_boots_l):   _overlay_boots_l.visible   = false
+	if is_instance_valid(_overlay_boots_r):   _overlay_boots_r.visible   = false
+	var has_cos_shoes := str(_equipped_cosmetics.get("shoes", "")) != ""
+	if is_instance_valid(_cosmetic_shoes_l):  _cosmetic_shoes_l.visible  = has_cos_shoes and _cosmetic_shoes_l.texture != null
+	if is_instance_valid(_cosmetic_shoes_r):  _cosmetic_shoes_r.visible  = has_cos_shoes and _cosmetic_shoes_r.texture != null
+	if is_instance_valid(_overlay_magnet):    _overlay_magnet.visible    = false
+	if is_instance_valid(_overlay_speed):     _overlay_speed.visible     = false
+	if is_instance_valid(_overlay_star_ring): _overlay_star_ring.visible = false
+	if is_instance_valid(_glow_spr):          _glow_spr.visible          = false
 	_start_idle_anim()
 
 
@@ -773,7 +1070,6 @@ func _physics_process(delta: float) -> void:
 	# Physics state is ticked by GM via simulate_tick().
 	# Visual-only updates run here once per rendered frame — independent of replay speed.
 	if _is_headless: return
-	queue_redraw()
 	if not _initialized or is_dead: return
 	_update_animation()
 	_update_overlays_visual(delta)
@@ -882,6 +1178,17 @@ func simulate_tick() -> void:
 		_jump_boost_timer -= delta
 		if _jump_boost_timer <= 0.0:
 			_jump_boost = false
+			_glow_state = -1
+	if _magnet_active:
+		_magnet_timer -= delta
+		if _magnet_timer <= 0.0:
+			_magnet_active = false
+			_glow_state = -1
+	if _star_active:
+		_star_timer -= delta
+		if _star_timer <= 0.0:
+			_star_active = false
+			_glow_state = -1
 
 	# Debuff timers — each independent
 	if _mirror_active:
@@ -960,7 +1267,8 @@ func simulate_tick() -> void:
 	# is already part of Player's per-tick simulated state on both sides.
 	if _gyro_control_active_run:
 		var target_vx := dir * current_move
-		var max_delta_v := current_move / float(MOVE_RAMP_TICKS)
+		# Fast crisp braking when leveled (no sliding past platforms!) + responsive turns
+		var max_delta_v := current_move / (2.2 if dir == 0.0 else 3.2)
 		velocity.x = move_toward(velocity.x, target_vx, max_delta_v)
 	else:
 		velocity.x = dir * current_move
@@ -1000,37 +1308,23 @@ func simulate_tick() -> void:
 		if platforms != null:
 			for plat in platforms:
 				if not is_instance_valid(plat): continue
-				# A platform enters _breaking at the exact tick its collision
-				# layer is disabled. This manual collision path must apply the
-				# same rule as the visual/physics path; otherwise the player can
-				# land on a platform that has already started falling. That was
-				# especially visible during replay verification near a break.
 				if bool(plat.get("_breaking")): continue
-				# Platform bounds
-				var plat_top    : float = plat.global_position.y - ph * 0.5
-				var plat_bottom : float = plat.global_position.y + ph * 0.5
-				var plat_left   : float = plat.global_position.x - pw * 0.5
-				var plat_right  : float = plat.global_position.x + pw * 0.5
+				# Platform bounds — sweep against moving platform prev_pos as well so
+				# upward-moving platforms never tunnel through feet and horizontal ones stay crisp.
+				var cur_p  : Vector2 = plat.global_position
+				var prev_p : Vector2 = cur_p
+				var raw_prev = plat.get("prev_pos")
+				if raw_prev is Vector2:
+					prev_p = raw_prev
+				var plat_top      : float = cur_p.y - ph * 0.5
+				var plat_bottom   : float = cur_p.y + ph * 0.5
+				var plat_top_prev : float = prev_p.y - ph * 0.5
+				var plat_bot_prev : float = prev_p.y + ph * 0.5
+				var plat_left     : float = minf(cur_p.x, prev_p.x) - pw * 0.5
+				var plat_right    : float = maxf(cur_p.x, prev_p.x) + pw * 0.5
 
-				# X overlap
 				if p_right < plat_left or p_left > plat_right: continue
-				# Did we pass top-to-bottom? Sweep check handles tunneling at high velocity:
-				# condition: was above (or inside) plat top in prev frame AND now at or below plat top
-				# Extended: p_bottom_prev <= plat_bottom covers the case where player
-				# tunneled through the entire platform thickness in one tick.
-				#
-				# HARDENING: added a tiny epsilon (0.05px in this game's virtual
-				# coordinate space) to both sides of the comparison. This was a
-				# STRICT boundary check on continuously-accumulated floats —
-				# exactly on the tick where the player's swept segment just
-				# grazes plat_top (most likely right at spawn, when the player
-				# starts sitting exactly ON the platform with zero gap), a
-				# sub-0.01-unit rounding difference could flip "landed" from
-				# true to false or vice versa on that one tick, which is
-				# indistinguishable from a real missed/extra landing from the
-				# outside. The epsilon makes the tie resolve the same way
-				# every time instead of being exactly on the knife's edge.
-				if p_bottom_prev <= plat_bottom + LAND_EPS and p_bottom >= plat_top - LAND_EPS:
+				if p_bottom_prev <= maxf(plat_bottom, plat_bot_prev) + LAND_EPS and p_bottom >= minf(plat_top, plat_top_prev) - LAND_EPS:
 					# Land on platform top
 					global_position.y = plat_top - p_hh
 					landed = true
@@ -1081,9 +1375,7 @@ func simulate_tick() -> void:
 		var want_flip := velocity.x < 0
 		if velocity.x != 0 and _anim_sprite.flip_h != want_flip:
 			_anim_sprite.flip_h = want_flip
-			# Cosmetics face the same way the character does
-			for cslot in _cosmetic_sprites.values():
-				if is_instance_valid(cslot): cslot.flip_h = want_flip
+		_sync_cosmetic_anim_pose()
 
 	# Squash & Stretch — is_on_floor() doesn't work with move_and_collide,
 	# use landed flag and velocity change instead
@@ -1157,10 +1449,12 @@ func _update_animation() -> void:
 	if _anim_sprite.animation != target:
 		_current_anim = target
 		_anim_sprite.play(target)
+	_sync_cosmetic_anim_pose()
 
 
 func _update_overlays_visual(delta: float) -> void:
 	if _is_headless: return
+	_sync_cosmetic_anim_pose()
 	# Drunk camera sway + color
 	if _drunk_active:
 		if is_instance_valid(_cam_ref):
@@ -1182,6 +1476,11 @@ func _update_overlays_visual(delta: float) -> void:
 	if _hurt_flash > 0.0:
 		if is_instance_valid(_anim_sprite):
 			_anim_sprite.modulate = Color(1, 0.3, 0.3, 1)
+		_ov_modulate_white = false
+	elif _star_active:
+		var hue := fmod(_visual_time * 1.4, 1.0)
+		if is_instance_valid(_anim_sprite):
+			_anim_sprite.modulate = Color.from_hsv(hue, 0.35, 1.15, 1.0)
 		_ov_modulate_white = false
 	elif not _drunk_active:
 		if not _ov_modulate_white and is_instance_valid(_anim_sprite):
@@ -1207,24 +1506,86 @@ func _update_overlays_visual(delta: float) -> void:
 		_overlay_bubble.visible = has_shield
 
 	if jet:
-		var blinking := powerup_timer < 1.5
-		if blinking:
-			_flame_timer += delta
-			if _flame_timer >= 0.12:
-				_flame_timer   = 0.0
-				_flame_visible = not _flame_visible
-		else:
-			_flame_timer   = 0.0
-			_flame_visible = true
-		if _flame_visible != _ov_flame:
-			_ov_flame = _flame_visible
-			_overlay_flame.visible   = _flame_visible
-			_overlay_flame_r.visible = _flame_visible
+		if not _ov_flame:
+			_ov_flame = true
+			_overlay_flame.visible   = true
+			_overlay_flame_r.visible = true
+		# Smooth jetpack exhaust pulse (no harsh visible=false strobing/flickering!)
+		var fl_alpha := 0.95
+		var fl_scale_y := 1.0 + 0.10 * sin(_visual_time * 18.0)
+		if powerup_timer < 1.5:
+			fl_alpha = 0.50 + 0.45 * (0.5 + 0.5 * sin(_visual_time * 12.0))
+		_overlay_flame.modulate.a   = fl_alpha
+		_overlay_flame_r.modulate.a = fl_alpha
+		_overlay_flame.scale.y   = absf(_overlay_flame.scale.x) * fl_scale_y
+		_overlay_flame_r.scale.y = absf(_overlay_flame_r.scale.x) * fl_scale_y
 	else:
 		if _ov_flame:
 			_ov_flame = false
 			_overlay_flame.visible   = false
 			_overlay_flame_r.visible = false
+
+	# Worn Super Boots overlay (attached directly to _anim_sprite foot anchors)
+	if _jump_boost != _ov_boots:
+		_ov_boots = _jump_boost
+		if is_instance_valid(_overlay_boots_l): _overlay_boots_l.visible = _jump_boost
+		if is_instance_valid(_overlay_boots_r): _overlay_boots_r.visible = _jump_boost
+		var show_cos_shoes := (not _jump_boost) and str(_equipped_cosmetics.get("shoes", "")) != ""
+		if is_instance_valid(_cosmetic_shoes_l): _cosmetic_shoes_l.visible = show_cos_shoes and _cosmetic_shoes_l.texture != null
+		if is_instance_valid(_cosmetic_shoes_r): _cosmetic_shoes_r.visible = show_cos_shoes and _cosmetic_shoes_r.texture != null
+		if _jump_boost:
+			_sync_cosmetic_anim_pose()
+	if _jump_boost:
+		var boot_pulse := 1.0 + 0.04 * sin(_visual_time * 9.0)
+		var boot_alpha := 0.98 if (_jump_boost_timer > 1.5 or int(_visual_time * 8.0) % 2 == 0) else 0.40
+		var boot_col := Color(1.06, 1.04, 1.02, boot_alpha)
+		var flame_sy := 0.28 * (1.0 + 0.22 * sin(_visual_time * 22.0))
+		if is_instance_valid(_overlay_boots_l):
+			_overlay_boots_l.scale = _BOOT_BASE_SCALE * boot_pulse
+			_overlay_boots_l.modulate = boot_col
+		if is_instance_valid(_overlay_boots_r):
+			_overlay_boots_r.scale = _BOOT_BASE_SCALE * boot_pulse
+			_overlay_boots_r.modulate = boot_col
+		if is_instance_valid(_overlay_boot_flame_l):
+			_overlay_boot_flame_l.scale.y = flame_sy
+		if is_instance_valid(_overlay_boot_flame_r):
+			_overlay_boot_flame_r.scale.y = flame_sy
+
+	# Worn Magnet aura + emblem overlay (20Hz redraw)
+	if _magnet_active != _ov_magnet:
+		_ov_magnet = _magnet_active
+		if is_instance_valid(_overlay_magnet): _overlay_magnet.visible = _magnet_active
+	if _magnet_active and is_instance_valid(_overlay_magnet):
+		_overlay_magnet.active_time = _visual_time
+		var mag_blink := (_magnet_timer > 1.5 or int(_visual_time * 8.0) % 2 == 0)
+		_overlay_magnet.modulate.a = 0.96 if mag_blink else 0.42
+		if int(_visual_time * 60.0) % 3 == 0:
+			_overlay_magnet.queue_redraw()
+
+	# Worn Speed Boost kinetic streaks + badge (20Hz redraw)
+	if _speed_boost != _ov_speed:
+		_ov_speed = _speed_boost
+		if is_instance_valid(_overlay_speed): _overlay_speed.visible = _speed_boost
+	if _speed_boost and is_instance_valid(_overlay_speed):
+		_overlay_speed.active_time = _visual_time
+		_overlay_speed.dir_sign = -1.0 if (is_instance_valid(_anim_sprite) and _anim_sprite.flip_h) else 1.0
+		_overlay_speed.modulate.a = 0.96 if (_speed_boost_timer > 1.5 or int(_visual_time * 8.0) % 2 == 0) else 0.42
+		if int(_visual_time * 60.0) % 3 == 0:
+			_overlay_speed.queue_redraw()
+
+	# Worn Star Power orbiting golden stars
+	if _star_active != _ov_star:
+		_ov_star = _star_active
+		if is_instance_valid(_overlay_star_ring): _overlay_star_ring.visible = _star_active
+	if _star_active and is_instance_valid(_overlay_star_ring):
+		for si in _overlay_star_sprs.size():
+			var st_spr : Sprite2D = _overlay_star_sprs[si]
+			if not is_instance_valid(st_spr): continue
+			var ang := _visual_time * 3.8 + float(si) * (TAU / 3.0)
+			st_spr.position = Vector2(cos(ang) * 28.0, sin(ang) * 19.0)
+			st_spr.rotation = sin(_visual_time * 4.5 + float(si)) * 0.35
+			st_spr.z_index = 4 if sin(ang) >= 0.0 else -1
+			st_spr.modulate.a = 0.98 if (_star_timer > 1.5 or int(_visual_time * 10.0) % 2 == 0) else 0.45
 
 
 func do_spring_jump() -> void:
@@ -1256,10 +1617,12 @@ func activate_powerup(type: String) -> void:
 		"speed_boost":
 			_speed_boost = true
 			_speed_boost_timer = BOOST_DURATION
+			_speed_boost_tmax  = BOOST_DURATION
 			activate_powerup_flash()
 		"jump_boost":
 			_jump_boost  = true
 			_jump_boost_timer = BOOST_DURATION
+			_jump_boost_tmax  = BOOST_DURATION
 			activate_powerup_flash()
 		# ── Kalkan ───────────────────────────────────────────
 		"bubble":
@@ -1294,6 +1657,31 @@ func open_mystery_box() -> void:
 
 func apply_shield() -> void:
 	has_shield = true
+	_glow_state = -1
+
+
+func activate_magnet(dur: float = 8.0) -> void:
+	_magnet_active = true
+	_magnet_timer = maxf(_magnet_timer, dur)
+	_magnet_tmax  = maxf(_magnet_timer, dur)
+	_glow_state = -1
+	activate_powerup_flash()
+
+
+func activate_jump_boost(dur: float = 8.0) -> void:
+	_jump_boost = true
+	_jump_boost_timer = maxf(_jump_boost_timer, dur)
+	_jump_boost_tmax  = maxf(_jump_boost_timer, dur)
+	_glow_state = -1
+	activate_powerup_flash()
+
+
+func activate_star(dur: float = 7.0) -> void:
+	_star_active = true
+	_star_timer = maxf(_star_timer, dur)
+	_star_tmax  = maxf(_star_timer, dur)
+	_glow_state = -1
+	activate_powerup_flash()
 
 
 func add_life(amount: int = 1) -> void:
@@ -1304,6 +1692,7 @@ func add_life(amount: int = 1) -> void:
 func full_heal() -> void:
 	lives = MAX_LIVES
 	has_shield = true
+	_glow_state = -1
 	emit_signal("lives_changed", lives)
 
 
@@ -1337,10 +1726,36 @@ func reset_transient_state() -> void:
 	_speed_boost       = false
 	_jump_boost        = false
 	_speed_boost_timer = 0.0
+	_speed_boost_tmax  = BOOST_DURATION
 	_jump_boost_timer  = 0.0
+	_jump_boost_tmax   = 8.0
+	_magnet_active     = false
+	_magnet_timer      = 0.0
+	_magnet_tmax       = 8.0
+	_star_active       = false
+	_star_timer        = 0.0
+	_star_tmax         = 7.0
 	_invincible    = 0.0
 	_hurt_flash    = 0.0
 	god_mode       = false
+	_glow_state    = -1
+
+
+func revive_with_shield(shield_dur: float = 4.0) -> void:
+	is_dead     = false
+	lives       = 1
+	emit_signal("lives_changed", lives)
+	has_shield  = true
+	_invincible = maxf(_invincible, shield_dur)
+	_hurt_flash = 0.0
+	_glow_state = -1
+	velocity    = Vector2(0.0, snappedf(JUMP_SPEED * 1.15, 0.01))
+	_current_anim = "jump"
+	if is_instance_valid(_anim_sprite):
+		_anim_sprite.modulate = Color.WHITE
+		_anim_sprite.play("jump")
+	_update_glow()
+	_update_overlays_visual(0.0)
 
 
 func is_stomping() -> bool:
@@ -1363,21 +1778,22 @@ func _seek_silent() -> bool:
 
 func hit_enemy() -> void:
 	if god_mode: return
-	if is_powered_up: return
+	if is_powered_up or _star_active: return
 	if _invincible > 0: return
 	if has_shield:
 		has_shield  = false
 		_glow_state = -1
 		emit_signal("collected_item", "shield_lost")
+		if is_instance_valid(_game_manager) and _game_manager.has_method("play_sfx"):
+			_game_manager.call("play_sfx", "shield_break")
 		_hurt_flash = 0.8
-		# BUG FIX: real damage below grants _invincible = 1.2 so a persistent
-		# hazard (standing on a spike, sitting in overlapping rain/dirt damage
-		# across multiple ticks) can't hit twice in a row. Losing the shield
-		# used to skip this entirely — the very next tick, still overlapping
-		# the same hazard, would find has_shield already false and take a
-		# REAL life immediately. Shield break now gets the same grace window.
 		_invincible = 1.2
 		if is_instance_valid(_anim_sprite): _anim_sprite.play("hurt")
+		return
+	if lives <= 1 and is_instance_valid(_game_manager) and _game_manager.has_method("is_boss_combat") and bool(_game_manager.call("is_boss_combat")):
+		var bm = _game_manager.get("_boss_manager")
+		if is_instance_valid(bm) and bm.has_method("_begin_defeat_cutscene"):
+			bm.call("_begin_defeat_cutscene")
 		return
 	lives -= 1
 	emit_signal("lives_changed", lives)
@@ -1400,14 +1816,9 @@ func hit_enemy() -> void:
 			)
 
 
-## Beam/laser vuruş girişi — hit_enemy() ile aynı kurallar, ama vuruşun
-## gerçekten bağlanıp bağlanmadığını (hasar ya da kalkan kaybı) bildirir.
-## Böylece beam'ler tek-atımlık haklarını / hasar cooldown'larını etkisiz
-## temaslarda (god-mode, powerup uçuşu, hurt invincibility) boşa harcamaz:
-## beam, oyuncu gerçekten hasar alana kadar tehlikeli kalır.
 func try_beam_hit() -> bool:
 	if god_mode: return false
-	if is_powered_up: return false
+	if is_powered_up or _star_active: return false
 	if _invincible > 0.0: return false
 	hit_enemy()
 	return true
@@ -1418,12 +1829,16 @@ func die() -> void:
 	is_dead = true
 	print("[PLAYER_DIE] lives=%d pos=(%.1f,%.1f) vel=(%.1f,%.1f)" % [lives, global_position.x, global_position.y, velocity.x, velocity.y])
 	if is_instance_valid(_anim_sprite): _anim_sprite.play("hurt")
-	if !_is_headless and not _seek_silent() and is_instance_valid(_anim_sprite):
-		var tw := create_tween()
-		if tw:
-			tw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-			tw.tween_property(_anim_sprite, "modulate", Color(1.2, 0.2, 0.2, 1.0), 0.08)
-			tw.tween_property(_anim_sprite, "modulate", Color(1.0, 1.0, 1.0, 1.0), 0.15)
+	if !_is_headless and not _seek_silent():
+		var gm := get_parent()
+		if is_instance_valid(gm) and gm.has_method("play_sfx"):
+			gm.call("play_sfx", "player_fall")
+		if is_instance_valid(_anim_sprite):
+			var tw := create_tween()
+			if tw:
+				tw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+				tw.tween_property(_anim_sprite, "modulate", Color(1.2, 0.2, 0.2, 1.0), 0.08)
+				tw.tween_property(_anim_sprite, "modulate", Color(1.0, 1.0, 1.0, 1.0), 0.15)
 	emit_signal("died")
 
 
@@ -1433,8 +1848,8 @@ func _do_squash() -> void:
 	_squash_tween = create_tween()
 	if not _squash_tween: return
 	_squash_tween.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-	_squash_tween.tween_property(_anim_sprite, "scale", Vector2(_base_scale.x * 1.22, _base_scale.y * 0.80), 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_squash_tween.tween_property(_anim_sprite, "scale", _base_scale, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_squash_tween.tween_property(_anim_sprite, "scale", Vector2(_base_scale.x * 1.12, _base_scale.y * 0.90), 0.05).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_squash_tween.tween_property(_anim_sprite, "scale", _base_scale, 0.12).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 
 func _do_stretch() -> void:
 	if _is_headless or _seek_silent(): return
@@ -1442,8 +1857,8 @@ func _do_stretch() -> void:
 	_squash_tween = create_tween()
 	if not _squash_tween: return
 	_squash_tween.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-	_squash_tween.tween_property(_anim_sprite, "scale", Vector2(_base_scale.x * 0.82, _base_scale.y * 1.22), 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_squash_tween.tween_property(_anim_sprite, "scale", _base_scale, 0.20).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_squash_tween.tween_property(_anim_sprite, "scale", Vector2(_base_scale.x * 0.90, _base_scale.y * 1.12), 0.06).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_squash_tween.tween_property(_anim_sprite, "scale", _base_scale, 0.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 
 
 func _spawn_dust() -> void:
@@ -1577,12 +1992,30 @@ func _update_glow() -> void:
 				_glow_spr.visible  = true
 				_glow_spr.modulate = Color(1.0, 0.5, 0.1, 0.7) if _powerup_is_jetpack else Color(0.3, 0.7, 1.0, 0.7)
 				_glow_spr.scale    = Vector2(1.4, 1.4)
+	elif _star_active:
+		var pulse := 0.55 + 0.35 * sin(_visual_time * 6.0)
+		_glow_spr.visible  = true
+		_glow_spr.modulate = Color(1.0, 0.88, 0.25, pulse)
+		_glow_spr.scale    = Vector2(1.45, 1.45)
+		_glow_state        = 3
 	elif has_shield:
 		if _glow_state != 2:
 			_glow_state        = 2
 			_glow_spr.visible  = true
 			_glow_spr.modulate = Color(0.2, 0.8, 1.0, 0.45)
 			_glow_spr.scale    = Vector2(1.1, 1.1)
+	elif _magnet_active:
+		if _glow_state != 4:
+			_glow_state        = 4
+			_glow_spr.visible  = true
+			_glow_spr.modulate = Color(0.95, 0.3, 0.85, 0.45)
+			_glow_spr.scale    = Vector2(1.25, 1.25)
+	elif _jump_boost:
+		if _glow_state != 5:
+			_glow_state        = 5
+			_glow_spr.visible  = true
+			_glow_spr.modulate = Color(0.35, 1.0, 0.45, 0.42)
+			_glow_spr.scale    = Vector2(1.15, 1.15)
 	else:
 		if _glow_state != 0:
 			_glow_state       = 0
@@ -1590,9 +2023,12 @@ func _update_glow() -> void:
 
 
 func activate_powerup_flash() -> void:
+	# Pulse the additive glow sprite instead of fighting _anim_sprite.modulate (which
+	# _update_overlays_visual resets to Color.WHITE each frame, causing a strobe flicker).
 	if _is_headless or _seek_silent(): return
+	if not is_instance_valid(_glow_spr): return
 	var tw := create_tween()
 	if not tw: return
 	tw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-	tw.tween_property(_anim_sprite, "modulate", Color(2.0, 2.0, 2.0, 1.0), 0.07)
-	tw.tween_property(_anim_sprite, "modulate", Color(1.0, 1.0, 1.0, 1.0), 0.25).set_trans(Tween.TRANS_QUAD)
+	tw.tween_property(_glow_spr, "scale", Vector2(1.85, 1.85), 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(_glow_spr, "scale", Vector2(1.40, 1.40), 0.22).set_trans(Tween.TRANS_QUAD)

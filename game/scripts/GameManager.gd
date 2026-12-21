@@ -71,13 +71,11 @@ var MAX_GAP      : float = 0.0
 
 var JETPACK_GAP : float = 9999.0
 
-const DIFFICULTY_RATE := 0.00012
-const ENEMY_BASE_PROB  := 0.25
-const ENEMY_MAX_PROB   := 0.40
-const BROKEN_BASE_PROB := 0.05
-const CARD_PROB        := 0.02   # Şans kartı — item'dan bağımsız, sabit %2
-# ITEM_BASE_PROB kaldırıldı — item çıkma ihtimali artık _item_spawn_prob()
-# içinde, nimiq/carrot/golden_carrot ağırlıklarından dinamik hesaplanıyor.
+const DIFFICULTY_RATE := 0.00009
+const ENEMY_BASE_PROB  := 0.14
+const ENEMY_MAX_PROB   := 0.28
+const BROKEN_BASE_PROB := 0.035
+const CARD_PROB        := 0.022   # Lucky card — independent 2.2% chance
 
 # ── Referanslar ─────────────────────────────────────────────────────
 var camera      : Camera2D
@@ -143,11 +141,6 @@ var _shake_timer    := 0.0
 var _shake_strength := 0.0
 
 var session_id      : String = ""
-# ── VS Rooms — set by Main._start_vs_round() right before _start_session(),
-# cleared after the submit body is built so a normal solo run right after a
-# VS match never gets mistakenly tagged. Empty vs_room_id = normal solo play.
-var vs_room_id      : String = ""
-var vs_role         : String = ""   # "creator" or "opponent"
 # ── MITM protection — one-time keys from prefetch ────────────────────
 
 # ── Quest counters (reset each match, printed as QUEST_RESULT on replay end) ──
@@ -172,6 +165,8 @@ var _quest_noHit_streak   : int = 0   # consecutive platforms landed without dam
 var _quest_noHit_max      : int = 0   # best no-hit platform streak
 var _quest_highest_y_plat : int = 0   # max platforms at highest_y point (= altitude counter)
 var _quest_kills_no_dmg   : int = 0   # kills accumulated while took_damage is still false
+var _quest_chests_found   : int = 0   # in-run treasure chests collected
+var _quest_bosses_defeated : int = 0  # bosses defeated during this run
 
 var BACKEND_URL : String = ApiConfig.base_url()   # resolved at runtime (same origin on web)
 const POOL_MIN       := 3   
@@ -187,6 +182,10 @@ var _active_biome      : String = ""
 var _deco_tex_cache : Dictionary = {}
 
 # ── Boss sistemi ─────────────────────────────────────────────────────
+const _BossManagerScript := preload("res://scripts/BossManager.gd")
+var _boss_manager    : Node2D = null
+var _boss_kill_reward_nim : float = 5.0
+var boss_bonus_score : int = 0
 
 # ── Drunk ghost platform ─────────────────────────────────────────────
 var _drunk_plat_timer : float = 0.0
@@ -203,6 +202,8 @@ var _replay_tick_count : int = 0   # how many ticks recorded / played
 var _rle_run_pos      : int = 0   # PLAYING: current RLE byte position
 var _rle_run_rem      : int = 0   # PLAYING: ticks remaining in current run
 var _rle_run_val      : int = 0   # PLAYING: direction value of current run
+var _rle_pending_fire : bool = false  # PLAYING: 0x03 fire marker latched for next tick
+var _last_tick_fire   : bool = false  # current tick's deterministic boss fire state
 var _replay_tick      : int = 0
 var _replay_total_ticks : int = 0  # RLE decoded total tick count (correct total for seek bar)
 var _replay_seed      : int = 0
@@ -214,9 +215,12 @@ var _replay_char      : int = 0
 # current settings toggle at replay time).
 var _replay_gyro_active : bool = false
 var _replay_score     : int = 0
+var _revived_this_run : bool = false
+var _deferred_submit_pending : bool = false
 var _replay_player_seed : int = 0     
 var _replay_speed     : float = 1.0
 var _replay_paused    : bool  = false
+var _gameplay_paused  : bool  = false
 var _replay_speed_acc : float = 0.0
 var _replay_nickname  : String = ""
 # ── Player's own seed preserved before replay (used when returning to lobby) ──
@@ -224,8 +228,12 @@ var _replay_nickname  : String = ""
 var _pre_replay_seed        : int = 0
 var _pre_replay_player_seed : int = 0
 var _pre_replay_char        : int = 0
+var _replay_cosmetics       : Dictionary = {}
+var _pre_replay_cosmetics   : Dictionary = {}
 signal replay_finished
 signal replay_tick_changed(tick: int, total: int)
+signal session_submitted(ok: bool, sid: String)
+const RLE_REVIVE_MARKER : int = 0x07
 
 # ── Divergence detector ──────────────────────────────────────────────
 # During RECORDING store (pos, score) every tick; compare during PLAYING
@@ -267,12 +275,17 @@ var _ITEM_TYPES : Array = [
 	Item.ItemType.NIMIQ,
 	Item.ItemType.CARROT, Item.ItemType.JETPACK, Item.ItemType.WINGS,
 	Item.ItemType.BUBBLE, Item.ItemType.GOLDEN_CARROT,
+	Item.ItemType.MAGNET, Item.ItemType.SUPER_BOOTS,
+	Item.ItemType.STAR, Item.ItemType.CHEST,
 ]
 const _CARD_POWERUP_LIST : Array[String] = ["jetpack", "drunk", "wings", "earthquake", "bubble", "mirror"]
 const _CARD_IS_GOOD_LIST : Array[bool]   = [true, false, true, false, true, false]
 const _CARD_GOOD_SLOTS   : Array[int]    = [0, 2, 4]
 const _CARD_BAD_SLOTS    : Array[int]    = [1, 3, 5]
-const _BIOME_IDX         : Dictionary    = {"grass": 0, "desert": 1, "fall": 4, "sky": 2, "space": 5}
+const _BIOME_IDX         : Dictionary    = {
+	"grass": 0, "desert": 1, "fall": 4, "sky": 2,
+	"candy": 5, "castle": 3, "space": 3,
+}
 
 # ── Hoisted temp arrays for _check_interactables (avoids per-tick allocation) ──
 var _ci_to_remove  : Array[int]   = []
@@ -296,13 +309,13 @@ func init(p_cam, p_player, _p_score, _p_best, _p_final, p_main, p_seed: int = -1
 		_main_has_pwrup_hud = main_node.has_method("update_powerup_hud")
 	process_physics_priority = -1
 
-	# Cache layout constants derived from VW/VH (computed once, never change)
-	PLATFORM_W    = VW * 0.193
+	# Cache layout constants derived from VW/VH (2x friendlier progression: wider platforms, gentler gaps)
+	PLATFORM_W    = VW * 0.225
 	PLATFORM_H    = VH * 0.0225
 	SPAWN_ABOVE   = VH * 1.75
 	DESPAWN_BELOW = VH * 1.125
-	BASE_GAP      = VH * 0.119
-	MAX_GAP       = VH * 0.1875
+	BASE_GAP      = VH * 0.098
+	MAX_GAP       = VH * 0.148
 
 	game_seed  = 0
 	session_id = ""
@@ -321,6 +334,13 @@ func init(p_cam, p_player, _p_score, _p_best, _p_final, p_main, p_seed: int = -1
 
 	_load_all_textures()
 	_export_physics_config()
+
+	# Native Boss System (active in BOTH visual and headless server-replay for 100% parity!)
+	_boss_manager = _BossManagerScript.new()
+	add_child(_boss_manager)
+	_boss_manager.setup(self, player, camera, main_node)
+	if _boss_manager.has_method("set_boss_kill_reward_nim"):
+		_boss_manager.call("set_boss_kill_reward_nim", _boss_kill_reward_nim)
 
 	# First platform and torches — always here, independent of everything
 	if not p_skip_session and not _is_headless:
@@ -510,6 +530,37 @@ func _load_all_textures() -> void:
 				 _t(al+"alien_yellow/idle.png"), _t(al+"alien_yellow/walk2.png")],
 		"hurt": [_t(al+"alien_yellow/dead.png")],
 	}
+	_enemy_frames[Enemy.EnemyType.CANDY_WORM] = {
+		# Kenney candy_worm/idle.png has closed sleeping eyes — walk uses open-eye move_a/move_b!
+		"walk": [_t(en+"candy_worm/move_a.png"), _t(en+"candy_worm/move_b.png")],
+		"idle": [_t(en+"candy_worm/move_a.png")],
+	}
+	_enemy_frames[Enemy.EnemyType.SLIME_SPIKE] = {
+		# Kenney slime_spike/idle.png has closed eyes — walk uses open-eye walk_a/walk_b!
+		"walk": [_t(en+"slime_spike/walk_a.png"), _t(en+"slime_spike/walk_b.png")],
+		"idle": [_t(en+"slime_spike/idle.png")],
+		"hurt": [_t(en+"slime_spike/dead.png")],
+	}
+	_enemy_frames[Enemy.EnemyType.JELLY_FISH] = {
+		"fly":  [_t(en+"jelly_fish/idle.png"), _t(en+"jelly_fish/up.png"),
+				 _t(en+"jelly_fish/idle.png"), _t(en+"jelly_fish/down.png")],
+		"idle": [_t(en+"jelly_fish/idle.png")],
+	}
+	_enemy_frames[Enemy.EnemyType.BAT] = {
+		# Remove upside-down cocoon hang.png from active flight loop
+		"fly":  [_t(en+"bat/fly.png"), _t(en+"bat/idle.png")],
+		"idle": [_t(en+"bat/idle.png")],
+		"hurt": [_t(en+"bat/dead.png")],
+	}
+	_enemy_frames[Enemy.EnemyType.SAW_BLADE] = {
+		"walk": [_t(en+"saw_blade/a.png"), _t(en+"saw_blade/b.png")],
+		"idle": [_t(en+"saw_blade/idle.png")],
+	}
+	_enemy_frames[Enemy.EnemyType.LAVA_SNAKE] = {
+		"walk": [_t(en+"lava_snake/idle.png"), _t(en+"lava_snake/ani.png")],
+		"idle": [_t(en+"lava_snake/idle.png")],
+		"hurt": [_t(en+"lava_snake/dead.png")],
+	}
 
 	var it := "res://assets/items/"
 	_item_frames[Item.ItemType.NIMIQ]         = [_t(it + "nimiq_hexagon_item.png")]
@@ -518,6 +569,10 @@ func _load_all_textures() -> void:
 	_item_frames[Item.ItemType.JETPACK]       = [_t(it + "jetpack_item.png")]
 	_item_frames[Item.ItemType.WINGS]         = [_t(it + "powerup_wings.png")]
 	_item_frames[Item.ItemType.BUBBLE]        = [_t(it + "powerup_bubble.png")]
+	_item_frames[Item.ItemType.MAGNET]        = [_t(it + "powerup_magnet.png")]
+	_item_frames[Item.ItemType.SUPER_BOOTS]   = [_t(it + "powerup_boots.png")]
+	_item_frames[Item.ItemType.STAR]          = [_t(it + "powerup_star.png")]
+	_item_frames[Item.ItemType.CHEST]         = [_t(it + "treasure_chest.png")]
 	_item_frames[Item.ItemType.MYSTERY_BOX] = [
 		_t(it + "powerup_jetpack.png"),
 		_t(it + "powerup_wings.png"),
@@ -543,7 +598,7 @@ func _load_all_textures() -> void:
 func _physics_process(_delta: float) -> void:
 	# seek_to_tick runs _run_one_tick() synchronously — never double-simulate
 	if _is_seeking: return
-	if _game_over or player == null or camera == null: return
+	if _game_over or _gameplay_paused or player == null or camera == null: return
 
 	if _replay_mode == ReplayMode.PLAYING:
 		if _replay_paused:
@@ -560,43 +615,107 @@ func _physics_process(_delta: float) -> void:
 		_run_one_tick()
 
 func _run_one_tick() -> void:
-	_simulate_gm_tick()
 	# GM-RT: compute player_ready once; direct field access avoids .get() string lookup
 	var player_ready : bool = is_instance_valid(player) and player._initialized
-	# TUNNEL FIX: snapshot position BEFORE this tick's physics move, so
-	# _check_interactables() below can sweep prev→current instead of testing
-	# only the post-move point. Must be captured here, not inside
-	# _check_interactables(), since that's the only place we still have
-	# "where the player was before simulate_tick() ran this tick".
-	var ci_pos_before : Vector2 = player.global_position if player_ready else Vector2.ZERO
-	if player_ready:
-		player.simulate_tick()
-		# Enemies ticked only when player is ready — keeps tick count equal in NORMAL and REPLAY
-		for e in _enemies:
-			if is_instance_valid(e):
-				e.simulate_tick()
-	# Platform break timers — fixed tick instead of Godot delta (deterministic at 2x/4x)
+	if is_instance_valid(_boss_manager) and _boss_manager.is_active():
+		# Boss mode runs natively inside the EXACT same 60Hz deterministic tick + RLE replay pipeline!
+		if Engine.time_scale != 1.0:
+			Engine.time_scale = 1.0
+		var boss_rdir : int = 0
+		if player_ready:
+			boss_rdir = _consume_tick_input()
+			if boss_rdir == -999:
+				return  # Replay log ended cleanly
+		_boss_manager.simulate_boss_tick(boss_rdir, _last_tick_fire)
+		_powerup_hud_tick += 1
+		if _powerup_hud_tick >= 3:
+			_powerup_hud_tick = 0
+			_update_powerup_hud()
+		# Run divergence check during boss ticks too so live vs replay stays 0-drift verified
+		if _dbg_enabled and _replay_debug_compare and not _is_seeking and player_ready:
+			var snap_pos   : Vector2 = player.global_position
+			var snap_score : int     = score
+			var snap_vel   : float   = player.velocity.y
+			var snap_plats : int     = _platforms.size()
+			if _replay_mode == ReplayMode.RECORDING:
+				_dbg_snapshots.append({"pos": snap_pos, "score": snap_score, "vel_y": snap_vel, "plats": snap_plats})
+			elif _replay_mode == ReplayMode.PLAYING:
+				var t : int = _replay_tick_count - 1
+				if t >= 0 and t < _dbg_snapshots.size():
+					var ref_snap : Dictionary = _dbg_snapshots[t]
+					var dp : float = snap_pos.distance_to(ref_snap.pos)
+					var ds : int   = abs(snap_score - int(ref_snap.score))
+					var dv : float = abs(snap_vel   - float(ref_snap.vel_y))
+					if dp > 0.5 or ds > 0 or dv > 1.0:
+						print("[DIV_BOSS] tick=%d  Δpos=%.2f  Δscore=%d  Δvel_y=%.2f  plats=%d(ref=%d)" \
+							% [t, dp, ds, dv, snap_plats, int(ref_snap.plats)])
+		return
+
+	_simulate_gm_tick()
+	# Tick platforms FIRST so moving platforms update prev_pos/delta_pos before player & enemies resolve!
 	for i in range(_platforms.size() - 1, -1, -1):
 		var plat := _platforms[i]
 		if not is_instance_valid(plat): continue
 		if plat.simulate_tick():   # true = break finished, remove
 			_discard_node(plat)
 			_platforms.remove_at(i)
-	# ── Tick-accurate interactable collision ─────────────────────────
-	# Area2D.body_entered is frame-based — fires once per frame regardless of
-	# replay speed. At 2x/4x/8x this causes missed or delayed pickups.
-	# Instead: check AABB overlap every tick manually.
+	var ci_pos_before : Vector2 = player.global_position if player_ready else Vector2.ZERO
+	if player_ready:
+		player.simulate_tick()
+		# Enemies ticked right after player — ground enemies ride moving platform delta_pos cleanly
+		for e in _enemies:
+			if is_instance_valid(e):
+				e.simulate_tick()
+		# Sync moving-platform-attached items & cards, plus deterministic Magnet coin/carrot pull
+		var magnet_on : bool = player._magnet_active
+		var magnet_r  : float = VW * 0.44
+		var magnet_r2 : float = magnet_r * magnet_r
+		var p_pos     : Vector2 = player.global_position
+		var cull_y    : float = VH * 0.90
+		for entry in _interactables:
+			if entry["used"]: continue
+			var area_raw = entry["area"]
+			if not is_instance_valid(area_raw): continue
+			var node_2d : Node2D = area_raw as Node2D
+			if node_2d == null: continue
+			if absf(node_2d.global_position.y - _sim_cam_y) > cull_y:
+				continue
+			var etype_sync : String = entry["type"]
+			if etype_sync == "item":
+				var item_n : Item = area_raw as Item
+				if item_n == null: continue
+				var itype_val : int = item_n.item_type
+				var pulled := false
+				if magnet_on and itype_val != Item.ItemType.MYSTERY_BOX:
+					var d2 : float = item_n.global_position.distance_squared_to(p_pos)
+					if d2 <= magnet_r2:
+						item_n.attached_platform = null
+						var np : Vector2 = item_n.global_position.move_toward(p_pos, 10.5)
+						item_n.global_position = Vector2(snappedf(np.x, 0.01), snappedf(np.y, 0.01))
+						pulled = true
+				if not pulled:
+					var ap := item_n.attached_platform
+					if ap != null and is_instance_valid(ap):
+						var sp : Vector2 = ap.global_position + item_n.attached_offset
+						item_n.global_position = Vector2(snappedf(sp.x, 0.01), snappedf(sp.y, 0.01))
+			elif etype_sync == "card":
+				var cd = entry.get("data")
+				if cd is Dictionary:
+					var cp = cd.get("plat", null)
+					if cp != null and is_instance_valid(cp):
+						var coff : Vector2 = cd.get("offset", Vector2(0, -VH * 0.06))
+						var csp : Vector2 = (cp as Node2D).global_position + coff
+						node_2d.global_position = Vector2(snappedf(csp.x, 0.01), snappedf(csp.y, 0.01))
 	if player_ready:
 		if _ci_prev_pos_valid:
 			_ci_prev_pos = ci_pos_before
 		else:
-			# First tick after spawn/reset: no real "previous" position yet —
-			# sweep from the current position (degenerates to a point test,
-			# same as before) rather than from a stale/zeroed one.
 			_ci_prev_pos = player.global_position
 			_ci_prev_pos_valid = true
 		_check_interactables()
 	_tick_spring_resets()
+	if player_ready and is_instance_valid(_boss_manager) and not _boss_manager.is_active():
+		_boss_manager.tick_normal_world()
 
 	# ── Divergence detector ──────────────────────────────────────────
 	# Also skipped during seek_to_tick()'s silent burst — see comment above.
@@ -652,6 +771,145 @@ func _run_one_tick() -> void:
 			})
 
 
+func _consume_tick_input() -> int:
+	var rdir : int = 0
+	_last_tick_fire = false
+	if _replay_mode == ReplayMode.PLAYING:
+		# ── READ FROM LOG ──
+		if _rle_run_rem <= 0:
+			while _rle_run_pos < _replay_log.size():
+				var b : int = _replay_log[_rle_run_pos]
+				if b == 0xFF:
+					if _rle_run_pos + 2 < _replay_log.size():
+						_rle_run_pos += 3
+					else:
+						break
+					continue
+				if b == 0x03:
+					_rle_pending_fire = true
+					_rle_run_pos += 1
+					continue
+				if b == RLE_REVIVE_MARKER:
+					_rle_run_pos += 1
+					continue
+				_rle_run_val = (b & 0x03) - 1        # -1=left, 0=neutral, 1=right
+				_rle_run_rem = max(1, (b >> 2) & 0x3F)
+				_rle_run_pos += 1
+				break
+		if _rle_run_rem > 0:
+			rdir = _rle_run_val
+			_last_tick_fire = _rle_pending_fire
+			_rle_pending_fire = false
+			_rle_run_rem -= 1
+			_replay_tick_count += 1
+			_replay_tick = _replay_tick_count
+			if not _is_headless and not _is_seeking and _replay_tick_count % 6 == 0:
+				replay_tick_changed.emit(_replay_tick_count, _replay_total_ticks)
+			if _dbg_enabled and _replay_debug_compare and not _is_seeking and _replay_tick_count % 100 == 0:
+				print("[SNAP] tick=%d score=%d pos=(%.2f,%.2f) vel_y=%.2f rng=%d" % [_replay_tick_count, score, player.position.x, player.position.y, player.velocity.y, _rng.state])
+		else:
+			_game_over     = true
+			_replay_mode   = ReplayMode.OFF
+			if is_instance_valid(_boss_manager):
+				_boss_manager.reset_for_new_run(0)
+				_boss_manager.sync_test_bridge()
+			if _replay_nickname == "viewer":
+				_replay_paused = true
+				if is_instance_valid(player):
+					player.set("is_dead",      false)
+					player.set("_initialized", false)
+					player.velocity = Vector2.ZERO
+				return -999
+			_replay_paused = false
+			if _is_headless:
+				var lives_left : int = 0
+				if is_instance_valid(player) and player.get("lives") != null:
+					lives_left = int(player.get("lives"))
+				print("[QUEST_RESULT] " + JSON.stringify({
+					"score":           score,
+					"ticks":           _replay_tick_count,
+					"kills":           _quest_kills,
+					"flying_kills":    _quest_flying_kills,
+					"mosquito_kills":  _quest_mosquito_kills,
+					"platforms":       _quest_platforms,
+					"coins":           _quest_coins,
+					"golden_carrots":  _quest_golden_carrots,
+					"powerups":        _quest_powerups,
+					"took_damage":     _quest_took_damage,
+					"item_types":      _quest_item_types.size(),
+					"lives_left":      lives_left,
+					"used_mirror":     _quest_used_mirror,
+					"used_powerup":    _quest_used_powerup,
+					"no_coins":        _quest_coins == 0,
+					"enemy_types":     _quest_enemy_types.size(),
+					"combo_max":       _quest_combo_max,
+					"nohit_max":       _quest_noHit_max,
+					"kills_no_dmg":    _quest_kills_no_dmg,
+					"highest_y":       highest_y,
+				}))
+			for child in get_children().duplicate():
+				if child == player or child == camera or child == _boss_manager: continue
+				if child is HTTPRequest: continue
+				child.queue_free()
+			_platforms.clear()
+			_enemies.clear()
+			replay_finished.emit()
+			return -999
+	else:
+		# ── NORMAL GAME: read from keyboard / touch / gyro ──
+		if _main_has_control and is_instance_valid(main_node):
+			rdir = main_node.call("get_control_dir")
+		else:
+			var l_held := Input.is_action_pressed("ui_left")  or Input.is_action_pressed("move_left") or _kb_left_pending
+			var r_held := Input.is_action_pressed("ui_right") or Input.is_action_pressed("move_right") or _kb_right_pending
+			_kb_left_pending  = false
+			_kb_right_pending = false
+			if r_held and not l_held:
+				rdir = 1
+			elif l_held and not r_held:
+				rdir = -1
+
+		var boss_fire : bool = false
+		if is_boss_combat():
+			if is_instance_valid(main_node) and main_node.has_method("consume_boss_fire"):
+				boss_fire = bool(main_node.call("consume_boss_fire"))
+			else:
+				boss_fire = Input.is_action_pressed("ui_accept") or Input.is_action_pressed("ui_up")
+		_last_tick_fire = boss_fire
+
+		# ── RECORDING: RLE log ──
+		if _replay_mode == ReplayMode.RECORDING:
+			var val : int = (rdir + 1) & 0x03  # 0=left 1=neutral 2=right
+			if boss_fire:
+				# Single-byte fire marker (0x03 — unused in RLE since val is always 0..2).
+				# Never merged into previous RLE byte so fire lands on this exact tick.
+				_replay_log.append(0x03)
+				_replay_log.append(val | (1 << 2))
+			elif not _after_delta_marker and _replay_log.size() > 0:
+				var last_byte : int = _replay_log[_replay_log.size() - 1]
+				var last_val  : int = last_byte & 0x03
+				var last_cnt  : int = (last_byte >> 2) & 0x3F
+				if last_val == val and last_cnt < 63:
+					_replay_log[_replay_log.size() - 1] = val | ((last_cnt + 1) << 2)
+				else:
+					_replay_log.append(val | (1 << 2))
+			else:
+				_replay_log.append(val | (1 << 2))
+			_after_delta_marker = false
+			_replay_tick_count += 1
+			if _replay_tick_count == 1:
+				_last_tick_ms = Time.get_ticks_msec()
+			elif _replay_tick_count % 60 == 0:
+				var now_ms : int = Time.get_ticks_msec()
+				var tick_delta : int = clampi(now_ms - _last_tick_ms, 0, 65535)
+				_last_tick_ms = now_ms
+				_replay_log.append(0xFF)
+				_replay_log.append(tick_delta & 0xFF)
+				_replay_log.append((tick_delta >> 8) & 0xFF)
+				_after_delta_marker = true
+	return rdir
+
+
 func _simulate_gm_tick() -> void:
 	const delta := 1.0 / 60.0   # fixed delta — deterministic physics
 	# Speed hack guard — time_scale manipulation detected, force back
@@ -659,143 +917,9 @@ func _simulate_gm_tick() -> void:
 		Engine.time_scale = 1.0
 	
 	if player._initialized:
-		var rdir : int = 0
-		if _replay_mode == ReplayMode.PLAYING:
-			# ── READ FROM LOG ──
-			# RLE read: _rle_run_pos = current byte index, _rle_run_rem = ticks remaining in current run
-			if _rle_run_rem <= 0:
-				# Yeni run oku
-				while _rle_run_pos < _replay_log.size():
-					var b : int = _replay_log[_rle_run_pos]
-					if b == 0xFF:
-						# Delta marker — skip (3 byte), but guard against truncated marker at buffer end
-						if _rle_run_pos + 2 < _replay_log.size():
-							_rle_run_pos += 3
-						else:
-							break  # truncated — exit loop cleanly instead of reading OOB zeros
-						continue
-					_rle_run_val = (b & 0x03) - 1        # -1=left, 0=neutral, 1=right
-					_rle_run_rem = max(1, (b >> 2) & 0x3F)
-					_rle_run_pos += 1
-					break
-			if _rle_run_rem > 0:
-				rdir = _rle_run_val
-				_rle_run_rem -= 1
-				_replay_tick_count += 1
-				_replay_tick = _replay_tick_count   # keep in sync — _replay_tick was never incremented before
-				# Skip UI signal + debug print entirely while seek_to_tick() is
-				# doing its silent re-sim burst — the world is hidden and
-				# nothing reads these until the loop finishes, so emitting/
-				# printing on every 6th/100th tick of a multi-thousand-tick
-				# seek was pure wasted work slowing the "instant" jump down.
-				if not _is_headless and not _is_seeking and _replay_tick_count % 6 == 0:
-					replay_tick_changed.emit(_replay_tick_count, _replay_total_ticks)
-				if _dbg_enabled and _replay_debug_compare and not _is_seeking and _replay_tick_count % 100 == 0:
-					print("[SNAP] tick=%d score=%d pos=(%.2f,%.2f) vel_y=%.2f rng=%d" % [_replay_tick_count, score, player.position.x, player.position.y, player.velocity.y, _rng.state])
-			else:
-				_game_over     = true
-				_replay_mode   = ReplayMode.OFF
-				# "viewer" = leaderboard/stats/web replay — log ended, just stop, do not emit
-				if _replay_nickname == "viewer":
-					_replay_paused = true
-					if is_instance_valid(player):
-						player.set("is_dead",      false)
-						player.set("_initialized", false)
-						player.velocity = Vector2.ZERO
-					return
-				_replay_paused = false
-				# Print quest result for server-side analysis (headless replay log ended)
-				if _is_headless:
-					var lives_left : int = 0
-					if is_instance_valid(player) and player.get("lives") != null:
-						lives_left = int(player.get("lives"))
-					print("[QUEST_RESULT] " + JSON.stringify({
-						"score":           score,
-						"ticks":           _replay_tick_count,
-						"kills":           _quest_kills,
-						"flying_kills":    _quest_flying_kills,
-						"mosquito_kills":  _quest_mosquito_kills,
-						"platforms":       _quest_platforms,
-						"coins":           _quest_coins,
-						"golden_carrots":  _quest_golden_carrots,
-						"powerups":        _quest_powerups,
-						"took_damage":     _quest_took_damage,
-						"item_types":      _quest_item_types.size(),
-						"lives_left":      lives_left,
-						"used_mirror":     _quest_used_mirror,
-						"used_powerup":    _quest_used_powerup,
-						"no_coins":        _quest_coins == 0,
-						"enemy_types":     _quest_enemy_types.size(),
-						"combo_max":       _quest_combo_max,
-						"nohit_max":       _quest_noHit_max,
-						"kills_no_dmg":    _quest_kills_no_dmg,
-						"highest_y":       highest_y,
-					}))
-				for child in get_children().duplicate():
-					if child == player or child == camera: continue
-					if child is HTTPRequest: continue
-					child.queue_free()
-				_platforms.clear()
-				_enemies.clear()
-				replay_finished.emit()
-				return
-		else:
-			# ── NORMAL GAME: read from keyboard / touch / gyro ──
-			# Use control mode defined in main node if available, else keyboard fallback
-			if _main_has_control and is_instance_valid(main_node):
-				rdir = main_node.call("get_control_dir")
-			else:
-				# Keyboard fallback (desktop / editor)
-				# Edge-latch OR'd in — see _kb_left_pending/_kb_right_pending doc
-				# comment above _input() for why plain is_action_pressed() alone
-				# can silently miss a fast tap during a physics catch-up burst.
-				var l_held := Input.is_action_pressed("ui_left")  or Input.is_action_pressed("move_left") or _kb_left_pending
-				var r_held := Input.is_action_pressed("ui_right") or Input.is_action_pressed("move_right") or _kb_right_pending
-				_kb_left_pending  = false
-				_kb_right_pending = false
-				if r_held and not l_held:
-					rdir = 1
-				elif l_held and not r_held:
-					rdir = -1
-
-			# ── RECORDING: RLE log ──
-			# Format: [val:2bit | count:6bit] = 1 byte per run (max 63 tick)
-			# Delta timer run: val=3 (0b11) → [0b11 | count:6bit][lo][hi] = 3 byte
-			# val 0=neutral 1=right 2=left (val+1 → rdir+1)
-			if _replay_mode == ReplayMode.RECORDING:
-				var val : int = (rdir + 1) & 0x03  # 0=neutral 1=right 2=left
-				# BUG FIX: old code checked `last byte != 0xFF` to avoid extending into
-				# delta markers. But a delta marker is [0xFF][lo][hi] — and lo/hi are
-				# NOT 0xFF, so the old code extended into them, corrupting the log.
-				# This caused replay to show inputs held longer than actually pressed
-				# (e.g. full right traversal instead of a short tap).
-				# Fix: use _after_delta_marker flag — set true right after writing the
-				# 3-byte marker, cleared on the very next RLE byte write.
-				if not _after_delta_marker and _replay_log.size() > 0:
-					var last_byte : int = _replay_log[_replay_log.size() - 1]
-					var last_val  : int = last_byte & 0x03
-					var last_cnt  : int = (last_byte >> 2) & 0x3F
-					if last_val == val and last_cnt < 63:
-						_replay_log[_replay_log.size() - 1] = val | ((last_cnt + 1) << 2)
-					else:
-						_replay_log.append(val | (1 << 2))  # new run, count=1
-				else:
-					_replay_log.append(val | (1 << 2))  # first run or after marker
-				_after_delta_marker = false
-				_replay_tick_count += 1
-				if _replay_tick_count == 1:
-					_last_tick_ms = Time.get_ticks_msec()  # determinism-ok: only feeds the 0xFF delta-marker bytes, which server RLE decode skips over entirely (never affects simulation)
-				# Her 60 tick'te delta marker yaz
-				elif _replay_tick_count % 60 == 0:
-					var now_ms : int = Time.get_ticks_msec()  # determinism-ok: see above, skipped bytes on decode
-					var tick_delta : int = clampi(now_ms - _last_tick_ms, 0, 65535)
-					_last_tick_ms = now_ms
-					_replay_log.append(0xFF)
-					_replay_log.append(tick_delta & 0xFF)
-					_replay_log.append((tick_delta >> 8) & 0xFF)
-					_after_delta_marker = true
-
-
+		var rdir : int = _consume_tick_input()
+		if rdir == -999:
+			return
 		player.set("_replay_dir", rdir)
 
 	# Track mirror debuff activation for quest system
@@ -818,27 +942,10 @@ func _simulate_gm_tick() -> void:
 		_sim_cam_y = target_y
 		# Visual camera lerps smoothly (display only — does NOT affect game logic)
 		if not _is_headless:
-			# BUG FIX (general movement flicker — reported worst going up, but
-			# present moving any direction): project settings have
-			# 2d/snap/snap_2d_transforms_to_pixel=true for crisp pixel-art
-			# rendering. That snap happens per-node, independently, at render
-			# time. The player sprite's position is an exact deterministic
-			# simulated value each tick, but this camera lerp produces a
-			# continuously-changing SUB-PIXEL value approaching it — so every
-			# frame, Godot's snap rounds the camera to the nearest pixel
-			# independently of where it rounds the player, and the gap
-			# between those two independent roundings drifts by a whole
-			# pixel back and forth as the lerp's fractional part crosses
-			# rounding boundaries — exactly what reads as "flickering" during
-			# any sustained movement, since the camera is CONSTANTLY chasing
-			# a moving target (never settles, unlike a stationary camera
-			# where the same rounding mismatch would just be a single static
-			# 1px offset, never a visible flicker). Rounding the camera's own
-			# driving value to a whole pixel BEFORE Godot's internal snap
-			# ever sees it removes that extra, independently-drifting
-			# rounding source — the snap then has nothing left to disagree
-			# with the player's own already-integer-ish position about.
-			camera.position.y = roundf(lerpf(camera.position.y, _sim_cam_y, minf(25.0 * delta, 1.0)))
+			# Smooth continuous camera follow (with 2d pixel-snap disabled in project.godot)
+			# eliminates alternating 1-2px step jitter during high-speed Jetpack / Wings climbs.
+			var follow_rate := 0.55 if (player.is_powered_up and (player._powerup_is_jetpack or player._powerup_is_wings)) else minf(25.0 * delta, 1.0)
+			camera.position.y = lerpf(camera.position.y, _sim_cam_y, follow_rate)
 		else:
 			camera.position.y = _sim_cam_y
 
@@ -846,11 +953,12 @@ func _simulate_gm_tick() -> void:
 		var height : int = int(VH * 0.72) - int(player.position.y)
 		if height > highest_y:
 			highest_y = height
-			score     = highest_y / 10
+			score     = (highest_y / 10) + boss_bonus_score
 			if _main_has_score and is_instance_valid(main_node):
 				main_node.call("update_score_display", score)
 			var _new_biome := _biome_name_for_score(score)
 			if _new_biome != _active_biome:
+				var _prev_b := _active_biome
 				_active_biome = _new_biome
 				if is_instance_valid(main_node) and main_node.has_method("transition_background"):
 					main_node.call("transition_background", _new_biome)
@@ -1046,10 +1154,10 @@ func _spawn_platform(pos: Vector2, broken: bool, safe: bool = false, p_diff: flo
 	plat.set_script(_platform_script)
 
 	var plat_height := (VH * 0.72) - pos.y
-	var plat_score  := int(plat_height * 0.1)
+	var plat_score  := int(plat_height * 0.1) + boss_bonus_score
 	var ground_set : Dictionary = _ground_set_for_score(plat_score)
-	# CRUMBLE: 600+ puandan itibaren artan ihtimalle, normal platformların yerini alır
-	var crumble_chance : float = clampf((float(plat_score) - 600.0) / 1400.0, 0.0, 0.35)
+	# CRUMBLE: starts at 900+ score (gentler progression), caps at 22%
+	var crumble_chance : float = clampf((float(plat_score) - 900.0) / 2200.0, 0.0, 0.22)
 	var is_crumble : bool = not broken and not safe and _rng.randf() < crumble_chance
 	var ptype : Platform.PlatformType
 	if broken:
@@ -1063,9 +1171,32 @@ func _spawn_platform(pos: Vector2, broken: bool, safe: bool = false, p_diff: flo
 
 	plat.setup(ptype, tex, Vector2(PLATFORM_W, PLATFORM_H), b_tex, use_diff)
 	plat.game_manager = self
+
+	# Deterministic Horizontal & Vertical Moving Platforms in Normal World (60Hz replay-safe!)
+	if not broken and not safe and not calib_mode and plat_score >= 100:
+		var move_prob : float = lerpf(0.16, 0.34, use_diff)
+		if _rng.randf() < move_prob:
+			var is_vert : bool = _rng.randf() < 0.40
+			var phase   : float = snappedf(_rng.randf_range(0.0, TAU), 0.01)
+			if is_vert:
+				var v_amp : float = snappedf(_rng.randf_range(VH * 0.036, VH * 0.058), 0.01)
+				var v_spd : float = snappedf(_rng.randf_range(1.4, 2.2), 0.01)
+				plat.configure_motion(2, v_amp, v_spd, phase)
+			else:
+				var h_amp : float = snappedf(_rng.randf_range(VW * 0.14, VW * 0.22), 0.01)
+				var h_spd : float = snappedf(_rng.randf_range(1.5, 2.4), 0.01)
+				# Clamp base_x so horizontal motion stays comfortably inside screen bounds
+				var margin : float = PLATFORM_W * 0.55 + h_amp
+				var clamped_x : float = snappedf(clampf(plat.position.x, margin, VW - margin), 0.01)
+				plat.position.x = clamped_x
+				plat.configure_motion(1, h_amp, h_spd, phase)
+
 	_platforms.append(plat)
 
-	if safe: return
+	if safe:
+		if is_instance_valid(_boss_manager) and not _boss_manager.is_active() and _boss_manager._url_fast_portal:
+			_boss_manager.maybe_spawn_portal(plat, plat_score)
+		return
 
 	# No decoration/enemy/item/spike in calibration mode — plain flat platform
 	if calib_mode: return
@@ -1125,7 +1256,11 @@ func _spawn_platform(pos: Vector2, broken: bool, safe: bool = false, p_diff: flo
 		# kalırdı).
 		var card_roll_thresh := CARD_PROB / maxf(1.0 - item_prob, 0.0001)
 		if _rng.randf() < card_roll_thresh:
-			_spawn_spinning_card(plat.global_position + Vector2(0, -VH * 0.06))
+			_spawn_spinning_card(plat.global_position + Vector2(0, -VH * 0.06), plat)
+
+	# Random Boss Portal chance on eligible climb platforms (never overlapping static enemies)
+	if not _blocks_item and is_instance_valid(_boss_manager) and not _boss_manager.is_active():
+		_boss_manager.maybe_spawn_portal(plat, plat_score)
 
 
 func _cached_tex(path: String) -> Texture2D:
@@ -1375,17 +1510,34 @@ func _enemies_for_biome(p_score: int = -1) -> Array[Enemy.EnemyType]:
 				Enemy.EnemyType.SLIME_BLOCK,
 				Enemy.EnemyType.GHOST,
 			]
+		"candy":
+			pool = [
+				Enemy.EnemyType.CANDY_WORM,
+				Enemy.EnemyType.SLIME_SPIKE,
+				Enemy.EnemyType.LADYBUG,
+				Enemy.EnemyType.BEE,
+				Enemy.EnemyType.WORM_PINK,
+				Enemy.EnemyType.CANDY_WORM,
+				Enemy.EnemyType.SLIME_SPIKE,
+			]
+		"castle":
+			pool = [
+				Enemy.EnemyType.BAT,
+				Enemy.EnemyType.SAW_BLADE,
+				Enemy.EnemyType.LAVA_SNAKE,
+				Enemy.EnemyType.GHOST,
+				Enemy.EnemyType.BAT,
+				Enemy.EnemyType.LAVA_SNAKE,
+			]
 		"space":
-			# Uzay biyomu: mevcut uzaylılar tekrar aktif. Her tipin kendi
-			# hareket/AI davranışı Enemy.gd içinde korunur.
 			pool = [
 				Enemy.EnemyType.UFO,
 				Enemy.EnemyType.ALIEN_GREEN,
 				Enemy.EnemyType.ALIEN_BLUE,
 				Enemy.EnemyType.ALIEN_PINK,
 				Enemy.EnemyType.ALIEN_YELLOW,
-				Enemy.EnemyType.ALIEN_GREEN,  # daha sık
-				Enemy.EnemyType.ALIEN_YELLOW, # daha sık
+				Enemy.EnemyType.ALIEN_GREEN,
+				Enemy.EnemyType.ALIEN_YELLOW,
 			]
 
 	var available : Array[Enemy.EnemyType] = []
@@ -1488,62 +1640,66 @@ func _add_enemy(plat: StaticBody2D, p_diff: float = -1.0, p_score: int = -1) -> 
 # total zaten yüzde birimi olduğundan /100 basit oranlama yeterli (ekstra K
 # katsayısına gerek yok — önceki bug buradan kaynaklanmıştı).
 func _item_spawn_prob(d: float) -> float:
-	var w0 := lerpf(8.0, 4.27, d)    # NIMIQ
-	var w1 := lerpf(5.0, 2.5,  d)    # CARROT
-	var w4 := 1.34                    # BUBBLE (sabit, değişmedi)
-	var w5 := lerpf(2.0, 1.0,  d)    # GOLDEN_CARROT
-	var total := w0 + w1 + 1.34 + 1.34 + w4 + w5   # JETPACK=1.34, WINGS=1.34 sabit
+	var w0 := lerpf(8.5, 4.8, d)    # NIMIQ
+	var w1 := lerpf(5.0, 2.8, d)    # CARROT
+	var w4 := 1.40                   # BUBBLE
+	var w5 := lerpf(2.2, 1.2, d)    # GOLDEN_CARROT
+	var w6 := 1.40                   # MAGNET
+	var w7 := 1.40                   # SUPER_BOOTS
+	var w8 := 0.90                   # STAR
+	var w9 := 0.65                   # CHEST
+	var total := w0 + w1 + 1.40 + 1.40 + w4 + w5 + w6 + w7 + w8 + w9
 	return total / 100.0
 
 
 func _add_item(plat: StaticBody2D, p_diff: float = -1.0) -> void:
 	var d  := p_diff if p_diff >= 0.0 else _difficulty()
-	# Ağırlıklar x100 hassasiyetle tutuluyor, oran _item_spawn_prob ile aynı.
-	var w0 := int(round(lerpf(800.0, 427.0, d)))   # NIMIQ
-	var w1 := int(round(lerpf(500.0, 250.0, d)))   # CARROT
-	var w4 := 134                                   # BUBBLE (sabit)
-	var w5 := int(round(lerpf(200.0, 100.0, d)))   # GOLDEN_CARROT
-	var total := w0 + w1 + 134 + 134 + w4 + w5     # JETPACK=134, WINGS=134 sabit
+	var w0 := int(round(lerpf(850.0, 480.0, d)))   # NIMIQ
+	var w1 := int(round(lerpf(500.0, 280.0, d)))   # CARROT
+	var w2 := 140                                   # JETPACK
+	var w3 := 140                                   # WINGS
+	var w4 := 140                                   # BUBBLE
+	var w5 := int(round(lerpf(220.0, 120.0, d)))   # GOLDEN_CARROT
+	var w6 := 140                                   # MAGNET
+	var w7 := 140                                   # SUPER_BOOTS
+	var w8 := 90                                    # STAR
+	var w9 := 65                                    # CHEST
+	var weights := [w0, w1, w2, w3, w4, w5, w6, w7, w8, w9]
+	var total := 0
+	for w in weights: total += w
 	var roll  := _rng.randi() % total
-	var chosen := 5
-	var c := 0
-	c += w0; if roll < c: chosen = 0
-	else:
-		c += w1; if roll < c: chosen = 1
-		else:
-			c += 134; if roll < c: chosen = 2
-			else:
-				c += 134; if roll < c: chosen = 3
-				else:
-					c += w4; if roll < c: chosen = 4
-					# else: chosen = 5 (GOLDEN_CARROT) — kalan pay
+	var chosen := 0
+	var acc := 0
+	for idx in weights.size():
+		acc += weights[idx]
+		if roll < acc:
+			chosen = idx
+			break
 	var itype : Item.ItemType = _ITEM_TYPES[chosen]
 	var item : Item = _item_script.new()
 	add_child(item)
-	item.global_position = plat.global_position + Vector2(0, -VH * 0.06)
-	# _visual_rng seed: burst/animasyon partikülleri replay'de aynı görünsün
+	item.attached_platform = plat
+	item.attached_offset   = Vector2(0, -VH * 0.06)
+	item.global_position   = plat.global_position + item.attached_offset
 	if item.get("_visual_rng") != null:
 		item.get("_visual_rng").seed = _rng.state ^ 0xBEEFCAFE
 	item.setup(itype, _item_frames.get(itype, []))
 	item.item_collected.connect(_on_item_collected)
-	# Disable Area2D signal — collision handled by _check_interactables each tick
 	item.monitoring  = false
 	item.monitorable = false
 	_interactables.append({"area": item, "type": "item", "data": item, "used": false, "_cached": false, "_r": 0.0})
 
 
-func _spawn_spinning_card(spawn_pos: Vector2) -> void:
-	# RNG consumed first — must be identical regardless of headless/visual mode
-	var is_good    := _rng.randf() < 0.5
+func _spawn_spinning_card(spawn_pos: Vector2, plat: Node2D = null) -> void:
+	var is_good     := _rng.randf() < 0.55
 	var result_slot := (_CARD_GOOD_SLOTS if is_good else _CARD_BAD_SLOTS)[_rng.randi() % 3]
 
 	var headless := _is_headless
 
-	# Collision area — always created
 	var area := Area2D.new()
 	area.collision_layer = 4
 	area.collision_mask  = 1
-	area.monitoring  = false   # tick-accurate: no signal
+	area.monitoring  = false
 	area.monitorable = false
 	area.global_position = spawn_pos
 	add_child(area)
@@ -1588,7 +1744,6 @@ func _spawn_spinning_card(spawn_pos: Vector2) -> void:
 		bob.tween_property(anim, "position:y", -VH * 0.00625, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 		bob.tween_property(anim, "position:y",  VH * 0.00625, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 
-	# Tick-accurate: registered in _interactables, checked each tick by GM
 	_interactables.append({
 		"area": area, "type": "card",
 		"data": {
@@ -1597,6 +1752,8 @@ func _spawn_spinning_card(spawn_pos: Vector2) -> void:
 			"anim": anim_ref,
 			"sf": sf_ref,
 			"result_slot": result_slot,
+			"plat": plat,
+			"offset": Vector2(0, -VH * 0.06),
 		},
 		"used": false, "_cached": false, "_r": 0.0
 	})
@@ -1882,11 +2039,11 @@ func _trigger_interactable(entry: Dictionary, area: Area2D) -> void:
 			used_ref[0] = true
 			if is_instance_valid(player) and player.has_method("do_spring_jump"):
 				player.call("do_spring_jump")
+			play_sfx("spring")
 			if not _is_headless:
 				apply_camera_shake(4.0, 0.15)
 				var anim_node = spring_data.get("anim", null)
 				if is_instance_valid(anim_node): anim_node.play("press")
-				# Visual-only anim tween (does NOT control used_ref reset)
 				var tw := area.create_tween()
 				if tw:
 					tw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
@@ -1898,13 +2055,13 @@ func _trigger_interactable(entry: Dictionary, area: Area2D) -> void:
 					tw.tween_callback(func():
 						if is_instance_valid(anim_node): anim_node.play("idle")
 					)
-			# Always reset used_ref via tick-based counter (deterministic for recording & replay)
 			_pending_spring_resets.append({"ref": used_ref, "ticks": 32})
 		"card":
 			var card_data : Dictionary = data if data is Dictionary else {}
 			var pname : String = card_data.get("powerup", "")
 			if pname != "" and is_instance_valid(player) and player.has_method("activate_powerup"):
 				player.call("activate_powerup", pname)
+				play_sfx("powerup")
 				_powerup_hud_dirty = true
 			if not _is_headless:
 				var fx_color : Color = card_data.get("fx_color", Color(0.4, 1.0, 0.5))
@@ -2009,27 +2166,30 @@ func _spawn_card_fx(pos: Vector2, col: Color) -> void:
 #  DIFFICULTY
 # ─────────────────────────────────────────────────────────────────
 func _difficulty() -> float:
-	# user request: first 500 points should feel noticeably easier — ramp
-	# very gently from 0 to 0.10 over that stretch, then continue the climb
-	# to 1.0 at score 3000 same as before (curve is continuous at score=500,
-	# 0.10 there either way it's computed).
-	if score < 500:
-		return clampf(float(score) / 500.0, 0.0, 1.0) * 0.10
-	return clampf(0.10 + (float(score) - 500.0) / 2500.0 * 0.90, 0.0, 1.0)
+	# 2x smoother progression: gentle warm-up 0..800, gradual ramp to 4500
+	if score < 800:
+		return clampf(float(score) / 800.0, 0.0, 1.0) * 0.10
+	return clampf(0.10 + (float(score) - 800.0) / 3700.0 * 0.90, 0.0, 1.0)
 
 
 func _biome_name_for_score(s: int) -> String:
-	# 5 biyom, 500'er puanlık dilimler:
-	# grass → desert → fall → sky → space → tekrar grass.
-	# Uzay biyomu özellikle 2000-2499 aralığındadır; bu aralıkta
-	# uzaylı havuzu açılır ve Enemy.gd içindeki özel AI'lar çalışır.
-	var cycle : int = s % 2500
-	if cycle < 0: cycle += 2500   # negatif skor güvenliği
+	# 7 biomes, 500 pts each (3500-point cycle):
+	# grass (0) -> desert (500) -> fall (1000) -> sky (1500) -> candy (2000) -> castle (2500) -> space (3000)
+	var cycle : int = s % 3500
+	if cycle < 0: cycle += 3500
 	if cycle < 500:  return "grass"
 	if cycle < 1000: return "desert"
 	if cycle < 1500: return "fall"
 	if cycle < 2000: return "sky"
+	if cycle < 2500: return "candy"
+	if cycle < 3000: return "castle"
 	return "space"
+
+
+func play_sfx(sfx_name: String) -> void:
+	if _is_headless or _is_seeking: return
+	if is_instance_valid(main_node) and main_node.has_method("play_sfx"):
+		main_node.call("play_sfx", sfx_name)
 
 
 func _ground_set_for_score(s: int) -> Dictionary:
@@ -2094,7 +2254,19 @@ func _update_powerup_hud() -> void:
 		player.get("_eq_active"),
 		player.get("_eq_debuff_timer"),
 		player.get("_drunk_active"),
-		player.get("_drunk_timer")
+		player.get("_drunk_timer"),
+		bool(player.get("_magnet_active")),
+		float(player.get("_magnet_timer")),
+		float(player.get("_magnet_tmax")),
+		bool(player.get("_jump_boost")),
+		float(player.get("_jump_boost_timer")),
+		float(player.get("_jump_boost_tmax")),
+		bool(player.get("_star_active")),
+		float(player.get("_star_timer")),
+		float(player.get("_star_tmax")),
+		bool(player.get("_speed_boost")),
+		float(player.get("_speed_boost_timer")),
+		float(player.get("_speed_boost_tmax"))
 	)
 
 
@@ -2105,21 +2277,67 @@ func _on_item_event(_type: String) -> void:
 	pass
 
 func _on_item_collected(type: int, _points: int) -> void:
-	# Track item collection for quest counters
 	_quest_item_types[type] = true
+	var coin_gain : int = 2 if (is_instance_valid(player) and bool(player.get("_star_active"))) else 1
 	match type:
 		Item.ItemType.NIMIQ:
-			_quest_coins += 1
+			_quest_coins += coin_gain
+			play_sfx("coin")
 			if is_instance_valid(main_node) and main_node.has_method("update_nimiq_display"):
 				main_node.call("update_nimiq_display", _quest_coins)
+		Item.ItemType.CARROT:
+			play_sfx("carrot")
 		Item.ItemType.GOLDEN_CARROT:
 			_quest_golden_carrots += 1
-		Item.ItemType.JETPACK, Item.ItemType.WINGS, Item.ItemType.BUBBLE:
+			play_sfx("powerup")
+		Item.ItemType.JETPACK, Item.ItemType.WINGS, Item.ItemType.BUBBLE, Item.ItemType.MAGNET, Item.ItemType.SUPER_BOOTS, Item.ItemType.STAR:
 			_quest_powerups += 1
 			_quest_used_powerup = true
+			play_sfx("powerup")
 			_powerup_hud_dirty = true
-	# Her item toplandığında HUD refresh — powerup aktif olmuş olabilir
+		Item.ItemType.CHEST:
+			_quest_chests_found += 1
+			play_sfx("chest_pickup")
 	_powerup_hud_dirty = true
+
+## Visual Boss Loot coin pickup — plays coin feedback while the authoritative
+## boss-kill NIM drop (BossKillRewardNIM) is awarded server-side per defeated boss
+## to prevent double-crediting on top of normal world coins.
+func award_boss_coin() -> void:
+	play_sfx("coin")
+
+func set_boss_kill_reward_nim(val: float) -> void:
+	_boss_kill_reward_nim = maxf(0.0, val)
+	if is_instance_valid(_boss_manager) and _boss_manager.has_method("set_boss_kill_reward_nim"):
+		_boss_manager.call("set_boss_kill_reward_nim", _boss_kill_reward_nim)
+
+## Called when deferred Boss Loot perks activate on return to the normal world.
+func on_boss_reward_applied(kind: String) -> void:
+	match kind:
+		"jetpack":
+			_quest_item_types[Item.ItemType.JETPACK] = true
+			_quest_powerups += 1
+			_quest_used_powerup = true
+		"wings":
+			_quest_item_types[Item.ItemType.WINGS] = true
+			_quest_powerups += 1
+			_quest_used_powerup = true
+		"bubble":
+			_quest_item_types[Item.ItemType.BUBBLE] = true
+			_quest_powerups += 1
+			_quest_used_powerup = true
+		"carrot":
+			_quest_item_types[Item.ItemType.CARROT] = true
+		"golden_carrot":
+			_quest_item_types[Item.ItemType.GOLDEN_CARROT] = true
+			_quest_golden_carrots += 1
+		"speed_boost", "jump_boost":
+			_quest_powerups += 1
+			_quest_used_powerup = true
+	_powerup_hud_dirty = true
+
+func is_boss_combat() -> bool:
+	return is_instance_valid(_boss_manager) and _boss_manager.is_combat_active()
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -2130,8 +2348,11 @@ func _on_item_collected(type: int, _points: int) -> void:
 var FLYING_ENEMY_TYPES : Array = [
 	Enemy.EnemyType.FLYMAN, Enemy.EnemyType.WINGMAN, Enemy.EnemyType.BEE,
 	Enemy.EnemyType.FLY, Enemy.EnemyType.LADYBUG, Enemy.EnemyType.CLOUD,
-	Enemy.EnemyType.UFO,
+	Enemy.EnemyType.UFO, Enemy.EnemyType.JELLY_FISH, Enemy.EnemyType.BAT,
 ]
+
+var _multi_kill_last_ms : int = 0
+var _multi_kill_chain   : int = 0
 
 func on_enemy_killed(etype: int = -1) -> void:
 	_quest_kills += 1
@@ -2146,6 +2367,16 @@ func on_enemy_killed(etype: int = -1) -> void:
 	# Kill combo — increment; no missed-jump tracking needed (kills are consecutive)
 	_quest_combo += 1
 	_quest_combo_max = maxi(_quest_combo_max, _quest_combo)
+	# Rapid multi-kill audio feedback (visual/audio only — never alters deterministic sim!)
+	if not _is_headless and not _is_seeking:
+		var now_ms := Time.get_ticks_msec()
+		if _multi_kill_last_ms > 0 and (now_ms - _multi_kill_last_ms) <= 2600:
+			_multi_kill_chain += 1
+		else:
+			_multi_kill_chain = 1
+		_multi_kill_last_ms = now_ms
+		if _multi_kill_chain >= 2:
+			play_sfx("combo_kill")
 
 func on_platform_landed() -> void:
 	_quest_platforms += 1
@@ -2186,7 +2417,25 @@ func _reset_quest_counters() -> void:
 	_quest_noHit_max      = 0
 	_quest_highest_y_plat = 0
 	_quest_kills_no_dmg   = 0
-	# Boss reset
+	_quest_chests_found   = 0
+	_quest_bosses_defeated = 0
+	boss_bonus_score = 0
+
+
+## Unified world node cleanup — guarantees zero state/node leaks across lobby, runs, replays, and seeks.
+func _clear_world_nodes() -> void:
+	for child in get_children().duplicate():
+		if child == player or child == camera or child == _boss_manager: continue
+		if child is HTTPRequest or child is Timer: continue
+		_discard_node(child)
+	_platforms.clear()
+	_enemies.clear()
+	_drunk_plat_timer = 0.0
+	_interactables.clear()
+	_ci_prev_pos_valid = false
+	_pending_spring_resets.clear()
+	_biome_enemy_cache.clear()
+	_last_biome_score = -1
 
 # ─────────────────────────────────────────────────────────────────
 func _on_player_died() -> void:
@@ -2195,6 +2444,8 @@ func _on_player_died() -> void:
 	_game_over = true
 
 	if _replay_mode == ReplayMode.PLAYING:
+		if _consume_replay_revive_marker():
+			return
 		# "viewer" = leaderboard/stats/web replay — player died, just stop, do not emit
 		# Exit button calls stop_replay() → replay_finished is emitted then
 		if _replay_nickname == "viewer":
@@ -2237,7 +2488,7 @@ func _on_player_died() -> void:
 				"highest_y":       highest_y,
 			}))
 		for child in get_children().duplicate():
-			if child == player or child == camera: continue
+			if child == player or child == camera or child == _boss_manager: continue
 			if child is HTTPRequest: continue
 			child.queue_free()
 		_platforms.clear()
@@ -2274,10 +2525,14 @@ func _on_player_died() -> void:
 		if is_instance_valid(main_node) and main_node.get("_char_index") != null:
 			_replay_char = int(main_node.get("_char_index"))
 		_replay_gyro_active = false
-		if is_instance_valid(main_node) and main_node.get("_control_mode") != null:
+		if is_instance_valid(player) and player.get("_gyro_control_active_run") != null:
+			_replay_gyro_active = bool(player.get("_gyro_control_active_run"))
+		elif is_instance_valid(main_node) and main_node.get("_control_mode") != null:
 			_replay_gyro_active = (str(main_node.get("_control_mode")) == "gyro")
 		_replay_mode = ReplayMode.OFF
 		print("[REPLAY] Recording complete. %d ticks (%d bytes), seed=%d" % [_replay_tick_count, _replay_log.size(), _replay_seed])
+	if is_instance_valid(_boss_manager):
+		_boss_manager.sync_test_bridge()
 
 	if is_instance_valid(main_node):
 		if main_node.has_method("show_seed"):
@@ -2286,14 +2541,81 @@ func _on_player_died() -> void:
 			main_node.call("update_final_display", score)
 		if main_node.has_method("show_game_over"):
 			var _go_stats := {
-				"platforms": _quest_platforms,
-				"kills":     _quest_kills,
-				"coins":     _quest_coins,
-				"combo_max": _quest_combo_max,
+				"platforms":       _quest_platforms,
+				"kills":           _quest_kills,
+				"coins":           _quest_coins,
+				"combo_max":       _quest_combo_max,
+				"chests_found":    _quest_chests_found,
+				"bosses_defeated": _quest_bosses_defeated,
 			}
 			main_node.call("show_game_over", score, best_score, _go_stats)
 
+	_deferred_submit_pending = false
 	_submit_session()
+
+
+func can_revive() -> bool:
+	return false
+
+
+func finalize_deferred_submit() -> void:
+	if _deferred_submit_pending:
+		_deferred_submit_pending = false
+		_submit_session()
+
+
+func _consume_replay_revive_marker() -> bool:
+	if _revived_this_run or _rle_run_rem > 0:
+		return false
+	var pos := _rle_run_pos
+	while pos < _replay_log.size():
+		var b : int = _replay_log[pos]
+		if b == 0xFF:
+			if pos + 2 < _replay_log.size():
+				pos += 3
+				continue
+			return false
+		if b == RLE_REVIVE_MARKER:
+			_rle_run_pos = pos + 1
+			_revived_this_run = true
+			_game_over = false
+			_perform_revive_state()
+			return true
+		return false
+	return false
+
+
+func _perform_revive_state() -> void:
+	if is_instance_valid(player):
+		var target_x := snappedf(clampf(player.position.x, VW * 0.18, VW * 0.82), 0.01)
+		var target_y := snappedf(minf(player.position.y, _sim_cam_y + VH * 0.25), 0.01)
+		if player.position.y > _sim_cam_y + VH * 0.45:
+			player.position = Vector2(target_x, target_y)
+			_spawn_platform(Vector2(target_x, snappedf(target_y + VH * 0.055, 0.01)), false, true)
+		if player.has_method("revive_with_shield"):
+			player.call("revive_with_shield", 4.0)
+	_update_powerup_hud()
+
+
+func set_gameplay_paused(paused: bool) -> void:
+	_gameplay_paused = paused
+	if not paused:
+		_kb_left_pending = false
+		_kb_right_pending = false
+		_last_tick_ms = Time.get_ticks_msec()
+
+
+func revive_player() -> void:
+	if _revived_this_run or _replay_mode == ReplayMode.PLAYING:
+		return
+	_deferred_submit_pending = false
+	_revived_this_run = true
+	_game_over = false
+	_replay_mode = ReplayMode.RECORDING
+	_replay_log.append(RLE_REVIVE_MARKER)
+	_after_delta_marker = true
+	_last_tick_ms = Time.get_ticks_msec()
+	_perform_revive_state()
 
 
 const LS_PENDING := "nj_pending_submissions"
@@ -2722,22 +3044,17 @@ func _init_game_from_seed() -> void:
 	if game_seed == 0:
 		print("[GM] seed=0, aborting init")
 		return
-	# Clean up nodes from previous game
-	for child in get_children().duplicate():
-		if child == player or child == camera: continue
-		if child is HTTPRequest: continue
-		child.queue_free()
-	_platforms.clear()
-	_enemies.clear()
-	_drunk_plat_timer = 0.0
-	_interactables.clear()
-	_ci_prev_pos_valid = false  # TUNNEL FIX: next tick must not sweep from stale pos
-	_pending_spring_resets.clear()
-	_biome_enemy_cache.clear()
-	_last_biome_score = -1
+	# Clean up nodes & state from previous game via unified helper
+	_clear_world_nodes()
 	_game_over = false
+	_revived_this_run = false
+	_deferred_submit_pending = false
 	highest_y  = 0
+	boss_bonus_score = 0
 	score      = 0
+	_reset_quest_counters()
+	if is_instance_valid(_boss_manager):
+		_boss_manager.reset_for_new_run(game_seed)
 
 	# BUG FIX: this function runs for EVERY new game start (normal PLAY from
 	# the main menu, not just "PLAY AGAIN" which does a full scene reload and
@@ -2776,6 +3093,8 @@ func _init_game_from_seed() -> void:
 
 	_replay_log         = PackedByteArray()
 	_replay_seed        = 0
+	_rle_pending_fire   = false
+	_last_tick_fire     = false
 	_replay_nickname    = ""
 	_replay_debug_compare = false
 	_replay_total_ticks = 0
@@ -2838,93 +3157,53 @@ func start_replay() -> void:
 			else:
 				break  # truncated marker at end of buffer — stop cleanly
 			continue
+		if _rle_db == 0x03 or _rle_db == RLE_REVIVE_MARKER:
+			_rle_di += 1
+			continue
 		_replay_total_ticks += max(1, (_rle_db >> 2) & 0x3F)  # matches PLAYING path: max(1, ...)
 		_rle_di += 1
 	print("[REPLAY] Playback starting — bytes=%d decoded_ticks=%d seed=%d" % [_replay_log.size(), _replay_total_ticks, _replay_seed])
 	if not _replay_debug_compare:
 		_dbg_snapshots.clear()
 
-	# ── Save the player's OWN seed for returning to lobby (only on first entry) ──
+	# ── Save the player's OWN seed & cosmetics for returning to lobby (only on first entry) ──
 	if _replay_mode != ReplayMode.PLAYING:
 		_pre_replay_seed = game_seed
 		_pre_replay_char = 0
 		if is_instance_valid(main_node) and main_node.get("_char_index") != null:
 			_pre_replay_char = int(main_node.get("_char_index"))
+		if is_instance_valid(player) and player.has_method("get_cosmetics"):
+			_pre_replay_cosmetics = player.call("get_cosmetics")
 		if is_instance_valid(player) and player.get("_rng") != null:
 			_pre_replay_player_seed = int(player.get("_rng").seed)
 
 	_game_over   = false
+	_gameplay_paused = false
 	highest_y   = 0
 	score       = 0
 	_reset_quest_counters()
 
-	# Clear everything — keep only protected nodes
-	for child in get_children().duplicate():
-		if child == player or child == camera: continue
-		if child is HTTPRequest: continue
-		child.queue_free()
-	_platforms.clear()
-	_enemies.clear()
-	_drunk_plat_timer = 0.0
-	_interactables.clear()
-	_ci_prev_pos_valid = false  # TUNNEL FIX: next tick must not sweep from stale pos
-	_pending_spring_resets.clear()
+	_clear_world_nodes()
 
 	if is_instance_valid(player):
-		player.set("is_dead",         false)
-
-		# =================================================================
-		# FIX: Always set _initialized=false here.
-		# activate() is called unconditionally below and sets _initialized=true
-		# correctly in both headless and visual modes.
-		# Setting it true here before activate() caused a race condition:
-		# ticks could start running before velocity/position were finalized,
-		# producing divergence on the very first tick.
-		# =================================================================
 		player.set("_initialized", false)
-		# Kill any pending idle tween immediately (headless has no Tween.TWEEN_PROCESS_IDLE)
 		if "_idle_tween" in player and player._idle_tween:
 			player._idle_tween.kill()
 			player._idle_tween = null
-			
-		player.set("has_shield",      false)
-		player.set("is_powered_up",   false)
-		player.set("powerup_timer",   0.0)
-		player.set("powerup_type",    "")
-		player.set("lives",           3)
-		player.set("_mirror_active",  false)
-		player.set("_mirror_timer",   0.0)
-		player.set("_drunk_active",   false)
-		player.set("_drunk_timer",    0.0)
-		player.set("_drunk_t",         0.0)
-		player.set("_eq_active",      false)
-		player.set("_eq_timer",       0.0)
-		player.set("_eq_debuff_timer",0.0)
-		player.set("_eq_offset",      Vector2.ZERO)
-		player.set("_speed_boost",    false)
-		player.set("_jump_boost",     false)
-		player.set("_boost_timer",    0.0)
-		player.set("_invincible",     0.0)
-		player.set("_hurt_flash",     0.0)
-		player.set("god_mode",        false)
+		if player.has_method("reset_transient_state"):
+			player.call("reset_transient_state")
 		player.set("_powerup_is_jetpack", false)
 		player.set("_powerup_is_wings",   false)
-		# Same HUD-desync fix as _init_game_from_seed's identical reset block
-		# above — direct player.set("lives", 3) doesn't emit lives_changed,
-		# so the heart HUD wouldn't reflect the reset back to 3 at the start
-		# of THIS replay either without this.
-		if player.has_signal("lives_changed"):
-			player.emit_signal("lives_changed", 3)
 		player.velocity = Vector2.ZERO
 		if is_instance_valid(camera):
 			camera.offset = Vector2.ZERO
 		if player.has_method("set_char"):
 			player.call("set_char", _replay_char)
+		if player.has_method("set_cosmetics"):
+			player.call("set_cosmetics", _replay_cosmetics if not _replay_cosmetics.is_empty() else _pre_replay_cosmetics)
 		if player.has_method("set_gyro_control_active"):
 			player.call("set_gyro_control_active", _replay_gyro_active)
 
-	_biome_enemy_cache.clear()
-	_last_biome_score = -1
 	_active_biome     = ""
 	_shake_timer      = 0.0
 	_shake_strength   = 0.0
@@ -2937,6 +3216,9 @@ func start_replay() -> void:
 	_shake_rng.seed = _replay_seed ^ 0xCAFEBABE  # same seed as normal mode
 	_enemy_spawn_counter = 0
 	game_seed  = _replay_seed
+	boss_bonus_score = 0
+	if is_instance_valid(_boss_manager):
+		_boss_manager.reset_for_new_run(_replay_seed)
 	if is_instance_valid(player) and player.get("_rng") != null:
 		player.get("_rng").seed = _replay_player_seed
 		# _visual_rng: replay'de görsel partiküller de aynı olsun
@@ -2949,6 +3231,8 @@ func start_replay() -> void:
 	_rle_run_pos      = 0
 	_rle_run_rem      = 0
 	_rle_run_val      = 0
+	_rle_pending_fire = false
+	_last_tick_fire   = false
 	_replay_speed     = 1.0
 	# NOTE: _replay_paused intentionally NOT forced here.
 	# Visual clients call set_replay_paused(true) BEFORE start_replay_external so the
@@ -2994,54 +3278,21 @@ func seek_to_tick(target_tick: int) -> void:
 	score      = 0
 	_reset_quest_counters()
 
-	for child in get_children().duplicate():
-		if child == player or child == camera: continue
-		if child is HTTPRequest: continue
-		_discard_node(child)
-	_platforms.clear()
-	_enemies.clear()
-	_drunk_plat_timer = 0.0
-	_interactables.clear()
-	_ci_prev_pos_valid = false  # TUNNEL FIX: next tick must not sweep from stale pos
-	_pending_spring_resets.clear()
+	_clear_world_nodes()
 
 	if is_instance_valid(player):
-		player.set("is_dead",          false)
-		player.set("_initialized",     false)
-		player.set("has_shield",       false)
-		player.set("is_powered_up",    false)
-		player.set("powerup_timer",    0.0)
-		player.set("powerup_type",     "")
-		player.set("lives",            3)
-		player.set("_mirror_active",   false)
-		player.set("_mirror_timer",    0.0)
-		player.set("_drunk_active",    false)
-		player.set("_drunk_timer",     0.0)
-		player.set("_drunk_t",         0.0)
-		player.set("_eq_active",       false)
-		player.set("_eq_timer",        0.0)
-		player.set("_eq_debuff_timer", 0.0)
-		player.set("_eq_offset",       Vector2.ZERO)
-		player.set("_speed_boost",     false)
-		player.set("_jump_boost",      false)
-		player.set("_boost_timer",     0.0)
-		player.set("_invincible",      0.0)
-		player.set("_hurt_flash",      0.0)
-		player.set("god_mode",         false)
+		player.set("_initialized", false)
+		if player.has_method("reset_transient_state"):
+			player.call("reset_transient_state")
 		player.set("_powerup_is_jetpack", false)
 		player.set("_powerup_is_wings",   false)
-		# Same HUD-desync fix as start_replay()/_init_game_from_seed() —
-		# direct player.set("lives", 3) doesn't emit lives_changed, so
-		# seeking back to an earlier tick wouldn't refresh the heart HUD.
-		if player.has_signal("lives_changed"):
-			player.emit_signal("lives_changed", 3)
 		player.velocity = Vector2.ZERO
 		if is_instance_valid(camera): camera.offset = Vector2.ZERO
 		if player.has_method("set_char"): player.call("set_char", _replay_char)
+		if player.has_method("set_cosmetics"):
+			player.call("set_cosmetics", _replay_cosmetics if not _replay_cosmetics.is_empty() else _pre_replay_cosmetics)
 		if player.has_method("set_gyro_control_active"): player.call("set_gyro_control_active", _replay_gyro_active)
 
-	_biome_enemy_cache.clear()
-	_last_biome_score = -1
 	_active_biome     = ""
 	_shake_timer      = 0.0
 	_shake_strength   = 0.0
@@ -3051,6 +3302,9 @@ func seek_to_tick(target_tick: int) -> void:
 	_shake_rng.seed = _replay_seed ^ 0xCAFEBABE
 	_enemy_spawn_counter = 0
 	game_seed       = _replay_seed
+	boss_bonus_score = 0
+	if is_instance_valid(_boss_manager):
+		_boss_manager.reset_for_new_run(_replay_seed)
 	if is_instance_valid(player) and player.get("_rng") != null:
 		player.get("_rng").seed = _replay_player_seed
 		# _visual_rng: seek replay'de de görsel tutarlı olsun
@@ -3064,6 +3318,8 @@ func seek_to_tick(target_tick: int) -> void:
 	_rle_run_pos      = 0
 	_rle_run_rem      = 0
 	_rle_run_val      = 0
+	_rle_pending_fire = false
+	_last_tick_fire   = false
 
 	if is_instance_valid(camera) and is_instance_valid(player):
 		camera.position = Vector2(VW * 0.5, VH * 0.72)
@@ -3118,6 +3374,8 @@ func seek_to_tick(target_tick: int) -> void:
 	# Reveal the world again now that everything is already snapped to the
 	# target tick — see the "visible = false" comment above.
 	visible = true
+	if is_instance_valid(_boss_manager):
+		_boss_manager.sync_visuals_after_seek()
 
 	# Snap visual camera to sim camera instantly (no lerp artifact)
 	if is_instance_valid(camera):
@@ -3155,6 +3413,8 @@ func prep_worker_job() -> void:
 	highest_y               = 0
 	score                   = 0
 	_game_over              = false  # allow _init_game_from_seed to run on next job
+	_revived_this_run       = false
+	_deferred_submit_pending = false
 	game_seed               = 0
 	session_id              = ""
 	_sim_cam_y              = VH * 0.72
@@ -3179,10 +3439,12 @@ func prep_worker_job() -> void:
 
 	# ── Quest counters ──────────────────────────────────────────────
 	_reset_quest_counters()
+	if is_instance_valid(_boss_manager):
+		_boss_manager.reset_for_new_run(0)
 
 	# ── Scene nodes ─────────────────────────────────────────────────
 	for child in get_children().duplicate():
-		if child == player or child == camera: continue
+		if child == player or child == camera or child == _boss_manager: continue
 		if child is HTTPRequest: continue
 		_discard_node(child)
 	_platforms.clear()
@@ -3214,9 +3476,18 @@ func prep_worker_job() -> void:
 		player.set("_eq_timer",        0.0)
 		player.set("_eq_debuff_timer", 0.0)
 		player.set("_eq_offset",       Vector2.ZERO)
-		player.set("_speed_boost",     false)
-		player.set("_jump_boost",      false)
-		player.set("_boost_timer",     0.0)
+		player.set("_speed_boost",       false)
+		player.set("_jump_boost",        false)
+		player.set("_speed_boost_timer", 0.0)
+		player.set("_speed_boost_tmax",  6.0)
+		player.set("_jump_boost_timer",  0.0)
+		player.set("_jump_boost_tmax",   8.0)
+		player.set("_magnet_active",     false)
+		player.set("_magnet_timer",      0.0)
+		player.set("_magnet_tmax",       8.0)
+		player.set("_star_active",       false)
+		player.set("_star_timer",        0.0)
+		player.set("_star_tmax",         7.0)
 		player.set("_invincible",      0.0)
 		player.set("_hurt_flash",      0.0)
 		player.set("god_mode",         false)
@@ -3226,22 +3497,21 @@ func prep_worker_job() -> void:
 			player._idle_tween = null
 
 
-func start_replay_external(ext_seed: int, ext_log: PackedByteArray, ext_char: int, ext_nickname: String = "", ext_player_seed: int = 0, ext_gyro_active: bool = false) -> void:
+func start_replay_external(ext_seed: int, ext_log: PackedByteArray, ext_char: int, ext_nickname: String = "", ext_player_seed: int = 0, ext_gyro_active: bool = false, ext_cosmetics: Dictionary = {}) -> void:
 	if ext_log.is_empty() or ext_seed == 0:
 		push_warning("[REPLAY] External: invalid seed or log")
 		return
-	print("[REPLAY_EXT] called seed=%d bytes=%d nick=%s stack=%s" % [ext_seed, ext_log.size(), ext_nickname, str(get_stack())])
+	print("[REPLAY_EXT] called seed=%d bytes=%d nick=%s" % [ext_seed, ext_log.size(), ext_nickname])
 	_replay_seed        = ext_seed
 	_replay_log         = ext_log
 	_replay_char        = ext_char
 	_replay_player_seed = ext_player_seed
-	_replay_gyro_active = ext_gyro_active   # gyro-only movement ramp — see set_gyro_control_active doc comment
-	_replay_nickname    = ext_nickname   # set before start_replay so it survives
-	# Empty nickname is the local game-over replay. Leaderboard/stats/VS/web
-	# viewers use a non-empty marker and must not be compared to our old trace.
+	_replay_gyro_active = ext_gyro_active
+	_replay_cosmetics   = ext_cosmetics.duplicate()
+	_replay_nickname    = ext_nickname
 	_replay_debug_compare = (ext_nickname == "")
 	start_replay()
-	_replay_nickname    = ext_nickname   # re-set after, start_replay() may clear it
+	_replay_nickname    = ext_nickname
 
 func set_replay_speed(spd: float) -> void:
 	# Transport controls must never feed NaN/negative/zero into the accumulator.
@@ -3275,42 +3545,17 @@ func stop_replay() -> void:
 	if _was_viewer:
 		_replay_seed     = 0
 		_replay_log      = PackedByteArray()
-	# Clear scene — don't leave the last replay frame in the background
-	for child in get_children().duplicate():
-		if child == player or child == camera: continue
-		if child is HTTPRequest: continue
-		child.queue_free()
-	_platforms.clear()
-	_enemies.clear()
-	_drunk_plat_timer = 0.0
-	_interactables.clear()
-	_ci_prev_pos_valid = false  # TUNNEL FIX: next tick must not sweep from stale pos
-	_pending_spring_resets.clear()
-	_biome_enemy_cache.clear()
-	_last_biome_score = -1
+	_clear_world_nodes()
+	_replay_cosmetics.clear()
 
 	if is_instance_valid(player):
 		player.velocity = Vector2.ZERO
-		# BUG FIX ("replay izledim çıktım, playe bastım ama replay
-		# izlediğim versiyondaki son candan başladım... sadece can değil
-		# özel güç/hasar animasyonu falan herşey resetlenmeli"): this used
-		# to hand-clear only a subset of fields (shield/powerup/debuffs),
-		# missing is_dead/lives entirely and ALSO missing _hurt_flash (red
-		# damage flash), _invincible (post-damage i-frames), speed/jump
-		# boosts and a couple debuff timers — any of which could leak
-		# straight through into whatever session gets reactivated next
-		# (e.g. still LOOKING freshly hurt from a replay that ended
-		# mid-damage-flash). Now calls Player.gd's own
-		# reset_transient_state(), the single shared source of truth for
-		# "every leftover match-transient flag/timer is cleared" — see its
-		# doc comment. The lobby's seed/background is deliberately left
-		# untouched below (same seed as before you watched a replay — Play
-		# instantly continuing that exact scene is the intended, non-jarring
-		# UX, not a bug), so this only resets state, never the seed.
 		if player.has_method("reset_transient_state"):
 			player.call("reset_transient_state")
 		if player.has_method("set_char"):
 			player.call("set_char", _pre_replay_char)
+		if player.has_method("set_cosmetics"):
+			player.call("set_cosmetics", _pre_replay_cosmetics)
 	if is_instance_valid(camera):
 		camera.offset = Vector2.ZERO
 
@@ -3333,6 +3578,9 @@ func stop_replay() -> void:
 		_rng.seed       = _pre_replay_seed
 		_shake_rng.seed = _pre_replay_seed ^ 0xCAFEBABE
 		_enemy_spawn_counter = 0
+		boss_bonus_score = 0
+		if is_instance_valid(_boss_manager):
+			_boss_manager.reset_for_new_run(_pre_replay_seed)
 		if is_instance_valid(player) and player.get("_rng") != null:
 			player.get("_rng").seed = _pre_replay_player_seed
 		if is_instance_valid(camera) and is_instance_valid(player):
@@ -3382,7 +3630,7 @@ func reset_for_lobby() -> void:
 
 	# Clear scene objects
 	for child in get_children().duplicate():
-		if child == player or child == camera: continue
+		if child == player or child == camera or child == _boss_manager: continue
 		if child is HTTPRequest: continue
 		child.queue_free()
 	_platforms.clear()
@@ -3503,6 +3751,9 @@ func _submit_session() -> void:
 				else:
 					break  # truncated marker at end of buffer — stop cleanly
 				continue
+			if _rb == 0x03 or _rb == RLE_REVIVE_MARKER:
+				_ri += 1
+				continue
 			rle_ticks += max(1, (_rb >> 2) & 0x3F)
 			_ri += 1
 		print("[SUBMIT] replay_log bytes=%d rle_decoded_ticks=%d recorded_ticks=%d player_seed=%d" % [_replay_log.size(), rle_ticks, _replay_tick_count, _replay_player_seed])
@@ -3528,20 +3779,13 @@ func _submit_session() -> void:
 		"replay_log":  replay_b64,
 		"player_seed": str(_replay_player_seed),
 		"client_version": GameVersion.CLIENT_VERSION,
-		# Diagnostic-only, never trusted for scoring: lets the backend pinpoint
-		# the first tick where the server's re-simulation parted ways with what
-		# this client actually saw, instead of just an aggregate score-diff %.
+		"bosses_defeated": _quest_bosses_defeated,
+		"chests_found":    _quest_chests_found,
+		"nim_collected":   _quest_coins,
 		"ckpt": _ckpt_log,
 	}
-	if vs_room_id != "":
-		payload["vs_room_id"] = vs_room_id
-		payload["vs_role"]    = vs_role
-		print("[SUBMIT] tagging as VS room=%s role=%s" % [vs_room_id, vs_role])
 	var body := JSON.stringify(payload)
 	_send_submit_with_retry(session_id, body)
-	# One-shot tag — a solo run right after a VS match must not inherit it.
-	vs_room_id = ""
-	vs_role    = ""
 
 
 ## Payload ready — write to localStorage FIRST, THEN send.
@@ -3560,6 +3804,7 @@ func _send_submit_with_retry(sid: String, body: String) -> void:
 	if not online:
 		print("[GM] offline — in pending, waiting for retry sid=%s" % sid.left(8))
 		_ensure_retry_timer()
+		session_submitted.emit(false, sid)
 		return
 
 	# 3. Auth check — Main._auth_token getter reads NimiqBridge first (single source of truth)
@@ -3569,6 +3814,7 @@ func _send_submit_with_retry(sid: String, body: String) -> void:
 		_auth_tok = str(_mn.get("_auth_token"))
 	if _auth_tok == "":
 		print("[GM] not authed — keeping sid=%s in pending until sign-in" % sid.left(8))
+		session_submitted.emit(false, sid)
 		return
 	var headers := PackedStringArray(["Content-Type: application/json"])
 	if _auth_tok != "":
@@ -3576,9 +3822,6 @@ func _send_submit_with_retry(sid: String, body: String) -> void:
 	var http := HTTPRequest.new()
 	add_child(http)
 	http.timeout = 12.0
-	# BUG FIX: "Lambda capture at index 0 was freed" — GameManager (self) or
-	# this http node can be freed mid-flight (e.g. "Play Again" ->
-	# reload_current_scene) before the response lands.
 	var _alive : WeakRef = weakref(self)
 	http.request_completed.connect(ApiConfig.check_clock_skew)
 	http.request_completed.connect(func(_r, code, _h, _b):
@@ -3586,55 +3829,26 @@ func _send_submit_with_retry(sid: String, body: String) -> void:
 		http.queue_free()
 		if _alive.get_ref() == null: return
 		print("[GM] submit code=%d sid=%s" % [code, sid.left(8)])
-		# 200 or 4xx (except 401) → definitive answer → drop from queue
-		# 401 → no auth yet → keep in queue, retry when signed in
-		# 0 / 5xx / 429 → network/server error → keep in queue, retry
 		if code == 200:
 			_pending_remove(sid)
-			# Server has finished verifying the replay and, as part of that,
-			# already applied any quest progress from this run
-			# (Store.UpdateQuestProgressFromReplay). Just refresh the quest
-			# panel UI so completed quests show up — no separate progress
-			# request needed.
+			var _resp_j := JSON.new()
+			var _resp_data : Dictionary = {}
+			if _resp_j.parse(_b.get_string_from_utf8()) == OK and _resp_j.get_data() is Dictionary:
+				_resp_data = _resp_j.get_data()
 			var _qmn2 = get_tree().get_root().get_node_or_null("Main")
-			if is_instance_valid(_qmn2) and _qmn2.has_method("_on_quests_updated"):
-				_qmn2.call("_on_quests_updated")
+			if is_instance_valid(_qmn2):
+				if _qmn2.has_method("on_submit_reward") and not _resp_data.is_empty():
+					_qmn2.call("on_submit_reward", _resp_data)
+				if _qmn2.has_method("_on_quests_updated"):
+					_qmn2.call("_on_quests_updated")
+			session_submitted.emit(true, sid)
 		elif code == 401:
-			# Not authenticated — keep in queue, notify Main to show sign-in
 			print("[GM] submit 401 — no auth, keeping in queue until signed in")
 			_notify_auth_expired()
 			_ensure_retry_timer()
+			session_submitted.emit(false, sid)
 		elif code >= 400 and code < 500 and code != 429:
-			# 400/403/409 etc. — permanent rejection, drop
-			# BUG FIX: 429 used to fall into THIS branch (it's inside 400..500)
-			# even though the comment on the final `else` below always claimed
-			# 429 was treated as transient/retried — it never actually was,
-			# because this `elif` caught it first and dropped the submission
-			# from the pending queue for good. In practice: if a player's
-			# replay-verification concurrency cap was hit
-			# (too_many_pending_replays — see maxReplayInFlightPerPlayer in
-			# backend/handlers/server.go) or the generic per-IP rate limiter
-			# briefly rejected a submit, the run's score was silently
-			# discarded instead of retried a moment later. 429 now falls
-			# through to the retry branch below, matching what the comment
-			# always said should happen.
 			print("[GM] submit %d — permanent rejection, dropping sid=%s" % [code, sid.left(8)])
-			# bad_seed_signature: the one permanent-rejection reason worth a
-			# user-facing toast. Covers a real forged/tampered seed (should
-			# never happen from the real client), genuine 30-day expiry, AND
-			# — see _session_player_id doc comment above _start_session — a
-			# guest run whose wallet sign-in completed mid-flight, which
-			# submits under a real player_id but with the blank sig/expiry
-			# from before that auth existed. Every other 400/403/409 reason
-			# (seed_already_used, bad_vs_role, etc.) stays a silent drop,
-			# same as before — those aren't something the player can act on.
-			#
-			# BUG FIX: this used to always say "expired" regardless of
-			# which of those causes it actually was, which misdiagnosed the
-			# mid-flight-signin case as a stale-queue issue. We can't
-			# recover the server's specific reason from a bare
-			# "bad_seed_signature" string, but we CAN tell locally whether
-			# THIS body ever had a sig/expiry to begin with.
 			var _err_msg := ""
 			var _j := JSON.new()
 			if _j.parse(_b.get_string_from_utf8()) == OK and _j.get_data() is Dictionary:
@@ -3652,12 +3866,12 @@ func _send_submit_with_retry(sid: String, body: String) -> void:
 					else:
 						_inst.show_toast("A run started before you signed in couldn't be verified and was not counted.", Toast.Kind.ERROR)
 			_pending_remove(sid)
+			session_submitted.emit(false, sid)
 		else:
-			# 0 (network err), 5xx, 429 (rate-limited — transient, not a
-			# rejection of the submission itself) — retry.
 			print("[GM] submit failed (code=%d), staying in queue" % code)
 			Toast.network_error("submit code=%d" % code)
 			_ensure_retry_timer()
+			session_submitted.emit(false, sid)
 	)
 	var _e := http.request(ApiConfig.sign_url(BACKEND_URL + "/backend/submit"), headers, HTTPClient.METHOD_POST, body)
 

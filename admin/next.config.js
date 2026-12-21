@@ -9,6 +9,7 @@ module.exports = {
   // the backend reverse-proxies it (see backend/handlers/admin_proxy.go).
   // Must match ADMIN_BASE_PATH in backend/.env.
   basePath: process.env.ADMIN_BASE_PATH || "/admin",
+  turbopack: { root: __dirname },
   // Dev-only HMR/websocket origin allowlist. devtools proxies this app
   // through a fresh, randomly-named Cloudflare Quick Tunnel on every run
   // (see start-dev-tunnels.js) — e.g. gui-contents-covers-plug.trycloudflare.com

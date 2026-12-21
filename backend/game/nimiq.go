@@ -53,17 +53,6 @@ const (
 	// RewardRetryMaxCooldown — cap for the exponential backoff below, so a
 	// reward that keeps failing doesn't end up waiting hours between tries.
 	RewardRetryMaxCooldown = 15 * time.Minute
-
-	// vsNotifyPingNIM — the smallest indivisible NIM amount (1 luna) sent to
-	// a player purely to trigger Nimiq Pay's own built-in "payment received"
-	// notification. This mini-app runs inside a WebView with no Web Push
-	// support and no way to reach a player who isn't actively in the game,
-	// so this piggybacks on the wallet app's own notification instead of
-	// building a separate push infrastructure. The actual value is
-	// irrelevant — what matters is the memo carrying the message — so it's
-	// kept at the true minimum rather than some arbitrary "small" amount.
-	// See sendVSJoinPing.
-	vsNotifyPingNIM = 0.00001
 )
 
 var retryMu sync.Mutex
@@ -286,6 +275,17 @@ func (s *Store) GetPlayerWallet(playerID string) (*models.PlayerWallet, error) {
 		return nil, nil
 	}
 	return &pw, err
+}
+
+// IsNimiqPayPlayer returns true ONLY when playerID is a Nimiq address AND
+// signed in via the Nimiq Pay mini-app channel. Store / Play Store / App Store /
+// plain-web players operate in virtual Game Coin mode and never trigger on-chain RPC payouts.
+func (s *Store) IsNimiqPayPlayer(playerID string) bool {
+	if !strings.HasPrefix(playerID, "NQ") {
+		return false
+	}
+	pw, err := s.GetPlayerWallet(playerID)
+	return err == nil && pw != nil && pw.AuthSource == models.AuthSourceNimiqPay
 }
 
 // ── Pending Reward CRUD ───────────────────────────────────────────────────────
@@ -659,10 +659,6 @@ func (s *Store) rewardSendWorker() {
 //	"quest_claim:q_daily_score"                    → "NimJump: Quest reward +5.00 NIM"
 //	"leaderboard:weekly:2026-06-24:rank1"          → "NimJump: Weekly leaderboard #1 +18.00 NIM"
 //	"leaderboard:daily:2026-06-24:rank3"           → "NimJump: Daily leaderboard #3 +3.00 NIM"
-//	"vsroom:<id>:win"                              → "NimJump: VS win +9.50 NIM"
-//	"vsroom:<id>:split"                            → "NimJump: VS tie split +4.75 NIM"
-//	"vsroom:<id>:forfeit"                          → "NimJump: VS forfeit win +9.50 NIM"
-//	"vsroom:<id>:refund"                           → "NimJump: VS refund +5.00 NIM"
 //	anything else                                  → "NimJump: Reward +X.XX NIM"
 func buildMemo(amountNIM float64, reason string) string {
 	nim := fmt.Sprintf("+%.2f NIM", amountNIM)
@@ -671,29 +667,6 @@ func buildMemo(amountNIM float64, reason string) string {
 	switch {
 	case len(parts) >= 2 && parts[0] == "quest_claim":
 		return truncate64("NimJump: Quest reward " + nim)
-
-	case len(parts) >= 3 && parts[0] == "vsroom":
-		kind := parts[2]
-		// notify_join is a near-zero "ping" payment (see sendVSJoinPing) —
-		// its whole purpose is to piggyback on Nimiq Pay's own "payment
-		// received" notification as a way to reach a player who isn't
-		// actively in the game, since a WebView mini-app has no other push
-		// channel. The memo text IS the notification, so skip the generic
-		// "+0.01 NIM" amount suffix — showing a near-zero amount would just
-		// read as a glitch instead of the actual message.
-		if kind == "notify_join" {
-			return truncate64("NimJump: VS match started — 24h to play!")
-		}
-		label := map[string]string{
-			"win":     "VS win",
-			"split":   "VS tie split",
-			"forfeit": "VS forfeit win",
-			"refund":  "VS refund",
-		}[kind]
-		if label == "" {
-			label = "VS"
-		}
-		return truncate64(fmt.Sprintf("NimJump: %s %s", label, nim))
 
 	case len(parts) >= 2 && parts[0] == "leaderboard":
 		periodType := parts[1] // "daily" or "weekly"
@@ -774,9 +747,7 @@ func (s *Store) attemptSend(reward *models.PendingReward) {
 	// (sender == recipient) is rejected by the Nimiq mempool every single time
 	// ("Sender same as recipient"), so retrying it forever just spams the log
 	// and clogs the queue. Park it in a terminal "skipped" state instead of
-	// the retry loop. This mainly happens when a player uses the very wallet
-	// the app pays out from — most often the near-zero VS "match started"
-	// notification ping to that same address.
+	// the retry loop.
 	if nimiqAddressesEqual(reward.NimiqAddress, cfg.WalletAddress) {
 		reward.Status = models.RewardSkipped
 		reward.ErrorMsg = "recipient_equals_sender_wallet"
@@ -1002,6 +973,101 @@ func nimiqUserFriendlyToBytes(addr string) ([]byte, error) {
 func ValidateNimiqAddressFormat(addr string) error {
 	_, err := nimiqUserFriendlyToBytes(addr)
 	return err
+}
+
+// nimiqAddressesEqual compares two Nimiq addresses ignoring whitespace and case.
+func nimiqAddressesEqual(a, b string) bool {
+	na := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(a), " ", ""))
+	nb := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(b), " ", ""))
+	return na != "" && na == nb
+}
+
+// decodeRecipientData decodes a transaction's recipientData/data field from
+// Nimiq RPC (hex-encoded bytes or plain UTF-8 string).
+func decodeRecipientData(raw any) string {
+	s, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	hexStr := strings.TrimPrefix(s, "0x")
+	if len(hexStr) >= 2 && len(hexStr)%2 == 0 {
+		if b, err := hex.DecodeString(hexStr); err == nil {
+			return string(b)
+		}
+	}
+	return s
+}
+
+// nimiqGetTransactionsByAddress fetches recent transactions involving addr.
+func nimiqGetTransactionsByAddress(rpcURL, addr string, maxCount int) ([]map[string]any, error) {
+	result, err := nimiqRPCCall(rpcURL, "getTransactionsByAddress", []any{addr, maxCount})
+	if err != nil {
+		return nil, err
+	}
+	var rawList []any
+	if outer, ok := result.(map[string]any); ok {
+		if data, ok := outer["data"].([]any); ok {
+			rawList = data
+		}
+	} else if list, ok := result.([]any); ok {
+		rawList = list
+	}
+	out := make([]map[string]any, 0, len(rawList))
+	for _, item := range rawList {
+		if m, ok := item.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// verifyIncomingPayment verifies on-chain via getTransactionByHash that txHash
+// paid at least expectedMinLuna to cfg.WalletAddress with the expected memo.
+func verifyIncomingPayment(cfg models.NimiqConfig, txHash, expectedMemo string, expectedMinLuna int64) (bool, error) {
+	txHash = strings.TrimSpace(txHash)
+	if txHash == "" {
+		return false, fmt.Errorf("empty_tx_hash")
+	}
+	result, err := nimiqRPCCall(cfg.RPCURL, "getTransactionByHash", []any{txHash})
+	if err != nil {
+		return false, err
+	}
+	var tx map[string]any
+	if outer, ok := result.(map[string]any); ok {
+		if data, ok := outer["data"].(map[string]any); ok {
+			tx = data
+		} else {
+			tx = outer
+		}
+	}
+	if tx == nil {
+		return false, fmt.Errorf("tx_not_found")
+	}
+	toAddr, _ := tx["to"].(string)
+	if !nimiqAddressesEqual(toAddr, cfg.WalletAddress) {
+		return false, nil
+	}
+	var valueLuna float64
+	if v, ok := tx["value"].(float64); ok {
+		valueLuna = v
+	}
+	if int64(valueLuna) < expectedMinLuna {
+		return false, nil
+	}
+	if expectedMemo != "" {
+		memo := decodeRecipientData(tx["recipientData"])
+		if memo == "" {
+			memo = decodeRecipientData(tx["data"])
+		}
+		if memo != expectedMemo {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // nimiqGetBlockNumber fetches current block height for validity_start_height

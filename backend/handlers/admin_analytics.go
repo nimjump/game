@@ -38,6 +38,10 @@ func (s *Server) handleAdminAnalytics(ctx *fasthttp.RequestCtx) {
 		lastSeen  int64
 	}
 	playerMap := map[string]*playerEntry{}
+	for pid, reg := range s.Store.ListPlayerRegistry() {
+		if pid == "" { continue }
+		playerMap[pid] = &playerEntry{firstSeen: reg.FirstSeen, lastSeen: reg.LastSeen}
+	}
 
 	var (
 		totalSessions, todaySessions, weekSessions     int
@@ -52,7 +56,7 @@ func (s *Server) handleAdminAnalytics(ctx *fasthttp.RequestCtx) {
 		ts := sess.SubmittedAt
 		if ts == 0 { ts = sess.CreatedAt }
 		if e, ok := playerMap[sess.PlayerID]; ok {
-			if ts < e.firstSeen { e.firstSeen = ts }
+			if ts > 0 && (e.firstSeen == 0 || ts < e.firstSeen) { e.firstSeen = ts }
 			if ts > e.lastSeen  { e.lastSeen  = ts }
 		} else {
 			playerMap[sess.PlayerID] = &playerEntry{firstSeen: ts, lastSeen: ts}

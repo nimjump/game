@@ -95,12 +95,6 @@ type AppConfig struct {
 	// STREAK_REWARD_MAX_NIM → 10.0 NIM default.
 	StreakRewardMaxNIM *float64 `json:"streak_reward_max_nim,omitempty"`
 
-	// VSFeePercent — admin-editable system fee (in PERCENT, 0–100) taken from a
-	// VS match pot on settlement; the winner receives the remaining
-	// (100 - VSFeePercent)%. Pointer because 0 is a legitimate choice ("no fee —
-	// winner takes the whole pot"). nil → the 5% default (see VSFeeFraction).
-	VSFeePercent *float64 `json:"vs_fee_percent,omitempty"`
-
 	// MaxRewardAccountsPerIP — anti-multi-accounting guard (see
 	// game/ip_reward_guard.go): the same IP can only receive a NIM reward
 	// (streak claim today, initially — see that file's doc comment for how
@@ -129,7 +123,22 @@ type AppConfig struct {
 	// legitimate players. Raise this from the admin panel if false positives
 	// turn out to be a real problem in practice.
 	ScoreMismatchTolerancePercent *float64 `json:"score_mismatch_tolerance_percent,omitempty"`
+
+	// BossBountyRewardNIM — admin-editable NIM reward for the daily Boss Bounty
+	// quest (slot 0 in DailyQuests). Pointer so 0 is an explicit valid choice
+	// ("chests only, 0 NIM"). nil → env BOSS_BOUNTY_REWARD_NIM → 35.0 default.
+	BossBountyRewardNIM *float64 `json:"boss_bounty_reward_nim,omitempty"`
+
+	// BossKillRewardNIM — admin-editable NIM reward dropped per defeated boss
+	// in a verified run. Pointer so 0 is an explicit valid choice ("no NIM drop
+	// on boss kill"). nil → env BOSS_KILL_REWARD_NIM → 5.0 default.
+	BossKillRewardNIM *float64 `json:"boss_kill_reward_nim,omitempty"`
 }
+
+const (
+	DefaultBossBountyRewardNIM = 35.0
+	DefaultBossKillRewardNIM   = 5.0
+)
 
 func envBoolDefault(key string, def bool) bool {
 	v := os.Getenv(key)
@@ -185,21 +194,58 @@ func defaultAppConfig() AppConfig {
 			scoreMismatchTolerance = &f
 		}
 	}
+	var bossBountyReward, bossKillReward *float64
+	if v := os.Getenv("BOSS_BOUNTY_REWARD_NIM"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			bossBountyReward = &f
+		}
+	}
+	if v := os.Getenv("BOSS_KILL_REWARD_NIM"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			bossKillReward = &f
+		}
+	}
 
 	return AppConfig{
 		// Both leaderboards default to ON. Either can be turned off from the
 		// admin panel's System tab, or via the env vars below.
-		DailyLeaderboardEnabled:  envBoolDefault("DAILY_LEADERBOARD_ENABLED", true),
-		WeeklyLeaderboardEnabled: envBoolDefault("WEEKLY_LEADERBOARD_ENABLED", true),
-		UpdateActive:             false,
-		DailyEarnCapNIM:            dailyCap,
-		CoinNIMRate:                coinRate,
-		StreakRewardBaseNIM:        streakBase,
-		StreakRewardExtraPerDayNIM: streakExtra,
-		StreakRewardMaxNIM:         streakMax,
-		MaxRewardAccountsPerIP:     maxAccountsPerIP,
+		DailyLeaderboardEnabled:       envBoolDefault("DAILY_LEADERBOARD_ENABLED", true),
+		WeeklyLeaderboardEnabled:      envBoolDefault("WEEKLY_LEADERBOARD_ENABLED", true),
+		UpdateActive:                  false,
+		DailyEarnCapNIM:               dailyCap,
+		CoinNIMRate:                   coinRate,
+		StreakRewardBaseNIM:           streakBase,
+		StreakRewardExtraPerDayNIM:    streakExtra,
+		StreakRewardMaxNIM:            streakMax,
+		MaxRewardAccountsPerIP:        maxAccountsPerIP,
 		ScoreMismatchTolerancePercent: scoreMismatchTolerance,
+		BossBountyRewardNIM:           bossBountyReward,
+		BossKillRewardNIM:             bossKillReward,
 	}
+}
+
+// BossBountyRewardNIM returns the effective NIM reward for the daily Boss Bounty
+// quest (admin override -> env BOSS_BOUNTY_REWARD_NIM -> 35.0 default).
+func (s *Store) BossBountyRewardNIM() float64 {
+	if v := s.GetAppConfig().BossBountyRewardNIM; v != nil {
+		if *v < 0 {
+			return 0
+		}
+		return *v
+	}
+	return floatEnvOr("BOSS_BOUNTY_REWARD_NIM", DefaultBossBountyRewardNIM)
+}
+
+// BossKillRewardNIM returns the effective NIM reward dropped per defeated boss
+// (admin override -> env BOSS_KILL_REWARD_NIM -> 5.0 default).
+func (s *Store) BossKillRewardNIM() float64 {
+	if v := s.GetAppConfig().BossKillRewardNIM; v != nil {
+		if *v < 0 {
+			return 0
+		}
+		return *v
+	}
+	return floatEnvOr("BOSS_KILL_REWARD_NIM", DefaultBossKillRewardNIM)
 }
 
 // ScoreMismatchTolerance — the fraction (0.0-1.0) of allowed client/server

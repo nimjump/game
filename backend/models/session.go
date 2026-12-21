@@ -41,6 +41,7 @@ type Session struct {
 	SubmittedAt    int64
 	TotalKills     int
 	TotalPlatforms int
+	CoinsCollected int
 	ReplayError    string // non-empty when replay simulation failed after all retries
 	// Encryption — single-use per session, stored in DB, never sent to client
 	AESKey     string `json:"aes_key,omitempty"`
@@ -68,6 +69,7 @@ type sessionJSON struct {
 	SubmittedAt    int64        `json:"submitted_at,omitempty"`
 	TotalKills     int          `json:"total_kills,omitempty"`
 	TotalPlatforms int          `json:"total_platforms,omitempty"`
+	CoinsCollected int          `json:"coins_collected,omitempty"`
 	ReplayError    string       `json:"replay_error,omitempty"`
 	AESKey         string       `json:"aes_key,omitempty"`
 	AESIV          string       `json:"aes_iv,omitempty"`
@@ -122,6 +124,7 @@ func (s Session) MarshalJSON() ([]byte, error) {
 		SubmittedAt:    s.SubmittedAt,
 		TotalKills:     s.TotalKills,
 		TotalPlatforms: s.TotalPlatforms,
+		CoinsCollected: s.CoinsCollected,
 		ReplayError:    s.ReplayError,
 		AESKey:         s.AESKey,
 		AESIV:          s.AESIV,
@@ -158,6 +161,7 @@ func (s *Session) UnmarshalJSON(data []byte) error {
 			s.SubmittedAt    = j.SubmittedAt
 			s.TotalKills     = j.TotalKills
 			s.TotalPlatforms = j.TotalPlatforms
+			s.CoinsCollected = j.CoinsCollected
 			s.ReplayError    = j.ReplayError
 			s.AESKey         = j.AESKey
 			s.AESIV          = j.AESIV

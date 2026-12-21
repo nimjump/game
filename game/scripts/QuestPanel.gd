@@ -3,14 +3,24 @@ extends CanvasLayer
 
 signal closed
 signal connect_requested   # emitted when user taps Connect in the not-signed-in state
+signal profile_updated(profile: Dictionary)
 
 var BACKEND_URL : String = ApiConfig.base_url()   # resolved at runtime (same origin on web)
 const UITheme     := preload("res://scripts/UITheme.gd")
+const _TEX_CHEST  := preload("res://assets/items/treasure_chest.png")
+const _TEX_NIM    := preload("res://assets/items/nimiq_hexagon_item.png")
 
 var _player_id      : String  = ""
 var _auth_token     : String  = ""
 var _auth_attempted : bool    = false
 var _has_wallet     : bool    = false   # whether Nimiq Pay is connected
+
+
+func _cur() -> String:
+	var m = get_tree().get_root().get_node_or_null("Main") if get_tree() else null
+	if m != null and m.has_method("_is_nimiq_mode"):
+		return "NIM" if bool(m.call("_is_nimiq_mode")) else "Coins"
+	return "NIM" if _player_id.begins_with("NQ") else "Coins"
 var _panel_ctrl  : Control
 var _list_root   : VBoxContainer
 # Referenced by the dim overlay's gui_input handler to forward mouse-wheel
@@ -69,7 +79,7 @@ func set_auth_token(token: String) -> void:
 	# up, mirroring the old pid-change trigger.
 	var had_token := _auth_token != ""
 	_auth_token = token
-	if not had_token and token != "" and _player_id != "":
+	if not had_token and token != "":
 		_refresh()
 
 func set_auth_attempted(v: bool) -> void:
@@ -301,10 +311,10 @@ func _build_ui() -> void:
 
 # ── Backend ───────────────────────────────────────────────────────
 func _refresh() -> void:
-	if _player_id == "":
+	if _player_id == "" and _auth_token == "":
 		_show_connect_prompt()
 		return
-	_set_loading("Loading quests...")
+	_set_loading("Loading quests & boss bounty...")
 	_fetch_quests()
 
 
@@ -361,6 +371,17 @@ func _claim_quest(quest_id: String, claim_btn: Button) -> void:
 		http.queue_free()
 		if _alive.get_ref() == null: return
 		if result == HTTPRequest.RESULT_SUCCESS and code == 200:
+			var j_ok := JSON.new()
+			if j_ok.parse(body.get_string_from_utf8()) == OK and j_ok.get_data() is Dictionary:
+				var ok_d : Dictionary = j_ok.get_data()
+				if ok_d.has("profile") and ok_d["profile"] is Dictionary:
+					profile_updated.emit(ok_d["profile"])
+				var rc := int(ok_d.get("reward_chests", 0))
+				var rn := int(ok_d.get("reward_nim", 0))
+				var inst := Toast.get_instance()
+				if inst:
+					var c_lbl := "Chest" if rc == 1 else "Chests"
+					inst.show_toast("Claimed +%d %s & +%d %s!" % [rc, c_lbl, rn, _cur()], Toast.Kind.SUCCESS)
 			_fetch_quests()
 		else:
 			claim_btn.text = "Claim Reward"
@@ -422,33 +443,220 @@ const _COL_BAR_FILL    := Color(0.220, 0.620, 0.280)   # yeşil progress
 # to Leaderboard's icons.
 const _COL_ICON        := Color(0.780, 0.380, 0.120)
 
+func _quest_visual_spec(q: Dictionary) -> Dictionary:
+	var qtype : String = str(q.get("type", "")).to_lower()
+	var desc  : String = str(q.get("description", "")).to_lower()
+	var title : String = str(q.get("title", "")).to_lower()
+	var combined := qtype + " " + title + " " + desc
+
+	# Exact mapping for all 24 backend QuestTypes + keyword fallbacks
+	if qtype == "boss_bounty" or bool(q.get("is_boss_bounty", false)):
+		return {
+			"sprite": str(q.get("boss_sprite", "res://assets/hud/skull_icon.png")),
+			"bg": Color(0.240, 0.130, 0.100, 0.94),
+			"border": Color(0.860, 0.560, 0.140),
+			"kicker": "BOSS BOUNTY",
+			"kicker_col": Color(0.760, 0.200, 0.120),
+		}
+	if qtype == "mosquito" or "mosquito" in combined or "fly" in combined:
+		return {
+			"sprite": "res://assets/enemies/fly/idle.png",
+			"bg": Color(0.230, 0.190, 0.120, 0.94),
+			"border": Color(0.840, 0.520, 0.160),
+			"kicker": "ENEMY HUNT",
+			"kicker_col": Color(0.680, 0.340, 0.080),
+		}
+	if qtype == "flying" or "flying" in combined:
+		return {
+			"sprite": "res://assets/enemies/bat/fly.png",
+			"bg": Color(0.180, 0.140, 0.280, 0.94),
+			"border": Color(0.580, 0.420, 0.840),
+			"kicker": "SKY HUNT",
+			"kicker_col": Color(0.420, 0.260, 0.660),
+		}
+	if qtype == "multikill" or "different enemy" in combined:
+		return {
+			"sprite": "res://assets/enemies/alien_pink/idle.png",
+			"bg": Color(0.260, 0.120, 0.210, 0.94),
+			"border": Color(0.840, 0.340, 0.540),
+			"kicker": "MULTI-SLAYER",
+			"kicker_col": Color(0.720, 0.180, 0.380),
+		}
+	if qtype == "nodmgkill":
+		return {
+			"sprite": "res://assets/enemies/spikeman/stand.png",
+			"bg": Color(0.260, 0.130, 0.130, 0.94),
+			"border": Color(0.820, 0.320, 0.220),
+			"kicker": "FLAWLESS COMBAT",
+			"kicker_col": Color(0.700, 0.200, 0.140),
+		}
+	if qtype == "kills" or qtype == "killstotal" or "kill" in combined or "stomp" in combined or "enemy" in combined:
+		return {
+			"sprite": "res://assets/enemies/slime_green/idle.png",
+			"bg": Color(0.140, 0.240, 0.160, 0.94),
+			"border": Color(0.320, 0.720, 0.340),
+			"kicker": "COMBAT QUEST",
+			"kicker_col": Color(0.200, 0.540, 0.220),
+		}
+	if qtype == "goldencarot" or "carrot" in combined:
+		return {
+			"sprite": "res://assets/items/carrot_gold.png",
+			"bg": Color(0.280, 0.190, 0.080, 0.94),
+			"border": Color(0.920, 0.660, 0.140),
+			"kicker": "RARE LOOT",
+			"kicker_col": Color(0.760, 0.440, 0.060),
+		}
+	if qtype == "nocoins" or "without collecting" in combined:
+		return {
+			"sprite": "res://assets/items/carrot.png",
+			"bg": Color(0.160, 0.240, 0.220, 0.94),
+			"border": Color(0.300, 0.680, 0.600),
+			"kicker": "DISCIPLINE",
+			"kicker_col": Color(0.160, 0.500, 0.460),
+		}
+	if qtype == "cointotal" or qtype == "coinmatch" or ("collect" in combined and "coin" in combined):
+		return {
+			"sprite": "res://assets/items/gold_1.png",
+			"bg": Color(0.270, 0.200, 0.080, 0.94),
+			"border": Color(0.920, 0.700, 0.160),
+			"kicker": "TREASURE RUN",
+			"kicker_col": Color(0.760, 0.480, 0.060),
+		}
+	if qtype == "itemhunter" or "item" in combined:
+		return {
+			"sprite": "res://assets/items/powerup_magnet.png",
+			"bg": Color(0.150, 0.190, 0.300, 0.94),
+			"border": Color(0.340, 0.580, 0.880),
+			"kicker": "COLLECTOR",
+			"kicker_col": Color(0.200, 0.420, 0.720),
+		}
+	if qtype == "powerup" or "powerup" in combined or "power-up" in combined:
+		return {
+			"sprite": "res://assets/items/powerup_jetpack.png",
+			"bg": Color(0.140, 0.210, 0.310, 0.94),
+			"border": Color(0.280, 0.640, 0.900),
+			"kicker": "POWER BOOST",
+			"kicker_col": Color(0.160, 0.460, 0.740),
+		}
+	if qtype == "nohit" or qtype == "nodmgmatch" or "without taking damage" in combined or "no damage" in combined:
+		return {
+			"sprite": "res://assets/items/powerup_bubble.png",
+			"bg": Color(0.120, 0.240, 0.280, 0.94),
+			"border": Color(0.260, 0.760, 0.840),
+			"kicker": "UNTOUCHABLE",
+			"kicker_col": Color(0.140, 0.520, 0.620),
+		}
+	if qtype == "speedrun" or "under" in combined or "fast" in combined:
+		return {
+			"sprite": "res://assets/items/powerup_speed.png",
+			"bg": Color(0.130, 0.250, 0.240, 0.94),
+			"border": Color(0.240, 0.780, 0.680),
+			"kicker": "SPEEDRUN",
+			"kicker_col": Color(0.140, 0.540, 0.480),
+		}
+	if qtype == "pacifist" or "without killing" in combined:
+		return {
+			"sprite": "res://assets/items/powerup_wings.png",
+			"bg": Color(0.160, 0.230, 0.320, 0.94),
+			"border": Color(0.440, 0.720, 0.940),
+			"kicker": "PACIFIST",
+			"kicker_col": Color(0.220, 0.480, 0.740),
+		}
+	if qtype == "highjumponly" or "only jump" in combined:
+		return {
+			"sprite": "res://assets/items/powerup_boots.png",
+			"bg": Color(0.220, 0.190, 0.120, 0.94),
+			"border": Color(0.840, 0.580, 0.200),
+			"kicker": "PURE JUMP",
+			"kicker_col": Color(0.660, 0.400, 0.100),
+		}
+	if qtype == "mirrorrun" or "mirror" in combined:
+		return {
+			"sprite": "res://assets/items/debuff_mirror.png",
+			"bg": Color(0.210, 0.140, 0.280, 0.94),
+			"border": Color(0.680, 0.400, 0.880),
+			"kicker": "MIRROR TRIAL",
+			"kicker_col": Color(0.480, 0.240, 0.680),
+		}
+	if qtype == "altitude":
+		return {
+			"sprite": "res://assets/items/spring_out.png",
+			"bg": Color(0.140, 0.250, 0.200, 0.94),
+			"border": Color(0.320, 0.760, 0.480),
+			"kicker": "SKY CLIMB",
+			"kicker_col": Color(0.180, 0.540, 0.320),
+		}
+	if qtype == "streak":
+		return {
+			"sprite": "res://assets/items/powerup_star.png",
+			"bg": Color(0.280, 0.170, 0.080, 0.94),
+			"border": Color(0.940, 0.580, 0.140),
+			"kicker": "HOT STREAK",
+			"kicker_col": Color(0.760, 0.380, 0.080),
+		}
+	if qtype == "games" or qtype == "games5" or qtype == "games10" or "matches" in combined or "play " in combined:
+		return {
+			"sprite": "res://assets/players/bunny1/jump.png",
+			"bg": Color(0.160, 0.250, 0.320, 0.94),
+			"border": Color(0.340, 0.680, 0.880),
+			"kicker": "DAILY PLAY",
+			"kicker_col": Color(0.180, 0.480, 0.700),
+		}
+	# Default: score / totalscore / general climb
+	return {
+		"sprite": "res://assets/hud/trophy_icon.png",
+		"bg": Color(0.250, 0.180, 0.090, 0.94),
+		"border": Color(0.880, 0.620, 0.160),
+		"kicker": "SCORE GOAL",
+		"kicker_col": Color(0.720, 0.440, 0.080),
+	}
+
+
 func _make_quest_card(q: Dictionary, ref: float) -> Control:
-	var completed  : bool   = q.get("completed", false)
-	var claimed_at : int    = q.get("claimed_at", 0)
-	var progress   : int    = q.get("progress", 0)
-	var target     : int    = q.get("target", 1)
-	var reward     : float  = q.get("reward_nim", 0.0)
-	var desc       : String = q.get("description", "")
-	var quest_id   : String = q.get("id", "")
-	var pct        : float  = clampf(float(progress) / float(maxi(target, 1)), 0.0, 1.0)
+	var completed     : bool   = bool(q.get("completed", false))
+	var claimed_at    : int    = int(q.get("claimed_at", 0))
+	var progress      : int    = int(q.get("progress", 0))
+	var target        : int    = int(q.get("target", 1))
+	var reward        : float  = float(q.get("reward_nim", 0.0))
+	var reward_chests : int    = int(q.get("reward_chests", 0))
+	var title_txt     : String = str(q.get("title", ""))
+	var desc          : String = str(q.get("description", ""))
+	var quest_id      : String = str(q.get("id", ""))
+	var is_bounty     : bool   = bool(q.get("is_boss_bounty", false))
+	var boss_biome    : String = str(q.get("boss_biome", ""))
+	var pct           : float  = clampf(float(progress) / float(maxi(target, 1)), 0.0, 1.0)
 	var is_claimed   := completed and claimed_at != 0
 	var is_claimable := completed and claimed_at == 0
 	var pad := int(ref * 0.022)
-	var ic  := int(ref * 0.032)
+	var vis : Dictionary = _quest_visual_spec(q)
+	var sprite_path : String = str(vis.get("sprite", ""))
+	var frame_bg    : Color  = vis.get("bg", Color(0.24, 0.16, 0.10, 0.92))
+	var frame_bd    : Color  = vis.get("border", _COL_CARD_BORDER)
+	var kicker_txt  : String = str(vis.get("kicker", "DAILY QUEST"))
+	var kicker_col  : Color  = vis.get("kicker_col", _COL_ICON)
 
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	# Warm bej kart stili
 	var card_style := StyleBoxFlat.new()
-	card_style.bg_color     = _COL_CARD_BG
-	card_style.border_color = _COL_CARD_BORDER
-	for s in ["border_width_left","border_width_right","border_width_top","border_width_bottom"]:
-		card_style.set(s, 2)
-	for s in ["corner_radius_top_left","corner_radius_top_right","corner_radius_bottom_left","corner_radius_bottom_right"]:
-		card_style.set(s, 8)
+	if is_bounty:
+		card_style.bg_color     = Color(0.990, 0.915, 0.790)
+		card_style.border_color = Color(0.760, 0.220, 0.140)
+		card_style.set_border_width_all(2)
+		card_style.border_width_bottom = 4
+	elif is_claimable:
+		card_style.bg_color     = Color(0.985, 0.940, 0.815)
+		card_style.border_color = Color(0.840, 0.540, 0.100)
+		card_style.set_border_width_all(2)
+		card_style.border_width_bottom = 4
+	else:
+		card_style.bg_color     = Color(0.968, 0.918, 0.830)
+		card_style.border_color = _COL_CARD_BORDER
+		card_style.set_border_width_all(2)
+		card_style.border_width_bottom = 3
+	card_style.set_corner_radius_all(12)
 	card.add_theme_stylebox_override("panel", card_style)
 	if is_claimed:
-		card.modulate.a = 0.55
+		card.modulate.a = 0.62
 
 	var card_mc := MarginContainer.new()
 	for side in ["margin_left","margin_right","margin_top","margin_bottom"]:
@@ -456,137 +664,228 @@ func _make_quest_card(q: Dictionary, ref: float) -> Control:
 	card.add_child(card_mc)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", int(ref * 0.010))
+	vbox.add_theme_constant_override("separation", int(ref * 0.011))
 	card_mc.add_child(vbox)
 
-	# ── Top row: icon + description | reward ──
+	# ── Top row: illustrated portrait frame + category/desc | rewards ──
 	var top := HBoxContainer.new()
-	top.add_theme_constant_override("separation", int(ref * 0.012))
+	top.add_theme_constant_override("separation", int(ref * 0.018))
 	top.alignment = BoxContainer.ALIGNMENT_CENTER
 	vbox.add_child(top)
 
-	var q_icon_name := "check-circle" if is_claimed else "target"
-	var q_icon_col  := _COL_BAR_FILL if is_claimed else _COL_ICON
-	top.add_child(UITheme.lucide_icon(q_icon_name, ic, q_icon_col))
+	# Framed game-art portrait box (matches Boss Bounty richness for EVERY quest!)
+	var psz := int(ref * (0.118 if is_bounty else 0.106))
+	var frame := PanelContainer.new()
+	frame.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var fst := StyleBoxFlat.new()
+	fst.bg_color = frame_bg
+	fst.border_color = Color(0.240, 0.620, 0.240) if is_claimed else frame_bd
+	fst.set_border_width_all(2)
+	fst.border_width_bottom = 4
+	fst.set_corner_radius_all(10)
+	fst.set_content_margin_all(5)
+	frame.add_theme_stylebox_override("panel", fst)
+
+	var art_wrap := Control.new()
+	art_wrap.custom_minimum_size = Vector2(psz, psz)
+	frame.add_child(art_wrap)
+
+	if sprite_path != "" and ResourceLoader.exists(sprite_path):
+		var portrait := TextureRect.new()
+		portrait.texture = load(sprite_path) as Texture2D
+		portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		portrait.texture_filter = Control.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		portrait.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		art_wrap.add_child(portrait)
+	else:
+		var fallback := UITheme.lucide_icon("target", int(psz * 0.65), Color(1.0, 0.92, 0.76))
+		fallback.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+		art_wrap.add_child(fallback)
+
+	if is_claimed:
+		var chk_bg := PanelContainer.new()
+		var cbst := StyleBoxFlat.new()
+		cbst.bg_color = Color(0.180, 0.620, 0.260)
+		cbst.border_color = Color(0.98, 0.96, 0.90)
+		cbst.set_border_width_all(2)
+		cbst.set_corner_radius_all(10)
+		cbst.set_content_margin_all(2)
+		chk_bg.add_theme_stylebox_override("panel", cbst)
+		chk_bg.anchor_left = 1.0; chk_bg.anchor_right = 1.0
+		chk_bg.anchor_top  = 1.0; chk_bg.anchor_bottom = 1.0
+		var bsz := int(ref * 0.036)
+		chk_bg.offset_left = -bsz; chk_bg.offset_top = -bsz
+		chk_bg.offset_right = 2; chk_bg.offset_bottom = 2
+		chk_bg.add_child(UITheme.lucide_icon("check", int(bsz * 0.72), Color.WHITE))
+		art_wrap.add_child(chk_bg)
+	top.add_child(frame)
+
+	var text_col := VBoxContainer.new()
+	text_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text_col.size_flags_vertical   = Control.SIZE_SHRINK_CENTER
+	text_col.add_theme_constant_override("separation", 3)
+	top.add_child(text_col)
+
+	# Quiet category kicker above title/description (consistent rhythm across all quests)
+	var kick_row := HBoxContainer.new()
+	kick_row.add_theme_constant_override("separation", 5)
+	text_col.add_child(kick_row)
+	if is_bounty:
+		kick_row.add_child(UITheme.lucide_icon("zap", int(ref * 0.022), kicker_col))
+	var k_lbl := Label.new()
+	if is_bounty:
+		k_lbl.text = "TODAY'S BOSS BOUNTY" + (" · " + boss_biome.to_upper() if boss_biome != "" else "")
+	else:
+		k_lbl.text = kicker_txt
+	UITheme.apply_label(k_lbl, _COL_BAR_FILL if is_claimed else kicker_col, int(ref * 0.019))
+	kick_row.add_child(k_lbl)
+
+	if title_txt != "":
+		var t_lbl := Label.new()
+		t_lbl.text = title_txt
+		t_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		var t_col := _COL_BAR_FILL if is_claimed else (Color(0.640, 0.150, 0.090) if is_bounty else _COL_TEXT_BROWN)
+		UITheme.apply_label(t_lbl, t_col, int(ref * (0.029 if is_bounty else 0.027)))
+		text_col.add_child(t_lbl)
 
 	var desc_lbl := Label.new()
 	desc_lbl.text = desc
-	desc_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var desc_col := _COL_BAR_FILL if is_claimed else _COL_TEXT_BROWN
-	UITheme.apply_label(desc_lbl, desc_col, int(ref * 0.030))
-	top.add_child(desc_lbl)
+	var desc_col := _COL_BAR_FILL if is_claimed else (_COL_TEXT_MID if title_txt != "" else _COL_TEXT_BROWN)
+	UITheme.apply_label(desc_lbl, desc_col, int(ref * (0.023 if title_txt != "" else 0.026)))
+	text_col.add_child(desc_lbl)
+
+	# Right-aligned rewards box (clean warm inset)
+	var reward_panel := PanelContainer.new()
+	reward_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var rpst := StyleBoxFlat.new()
+	rpst.bg_color = Color(0.915, 0.835, 0.710, 0.85)
+	rpst.border_color = Color(0.720, 0.540, 0.340, 0.65)
+	rpst.set_border_width_all(1)
+	rpst.set_corner_radius_all(8)
+	rpst.content_margin_left = 8; rpst.content_margin_right = 8
+	rpst.content_margin_top = 6;  rpst.content_margin_bottom = 6
+	reward_panel.add_theme_stylebox_override("panel", rpst)
+	top.add_child(reward_panel)
 
 	var reward_box := VBoxContainer.new()
-	reward_box.add_theme_constant_override("separation", 0)
-	top.add_child(reward_box)
+	reward_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	reward_box.add_theme_constant_override("separation", 4)
+	reward_panel.add_child(reward_box)
+
+	if reward_chests > 0:
+		var ch_row := HBoxContainer.new()
+		ch_row.alignment = BoxContainer.ALIGNMENT_END
+		ch_row.add_theme_constant_override("separation", 4)
+		reward_box.add_child(ch_row)
+		var ch_ic := TextureRect.new()
+		ch_ic.texture = _TEX_CHEST
+		ch_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ch_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		var csz := int(ref * 0.032)
+		ch_ic.custom_minimum_size = Vector2(csz, csz)
+		ch_row.add_child(ch_ic)
+		var ch_lbl := Label.new()
+		ch_lbl.text = "+%d" % reward_chests
+		UITheme.apply_label(ch_lbl, Color(0.740, 0.320, 0.060), int(ref * 0.027))
+		ch_row.add_child(ch_lbl)
+
+	var nim_row := HBoxContainer.new()
+	nim_row.alignment = BoxContainer.ALIGNMENT_END
+	nim_row.add_theme_constant_override("separation", 4)
+	reward_box.add_child(nim_row)
+	var nim_ic := TextureRect.new()
+	nim_ic.texture = _TEX_NIM
+	nim_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	nim_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	nim_ic.texture_filter = Control.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	var nsz := int(ref * 0.026)
+	nim_ic.custom_minimum_size = Vector2(nsz, nsz)
+	nim_row.add_child(nim_ic)
 	var reward_lbl := Label.new()
-	reward_lbl.text = "%.3f" % reward
-	reward_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	UITheme.apply_label(reward_lbl, _COL_TEXT_BROWN, int(ref * 0.034))
-	reward_box.add_child(reward_lbl)
-	var nim_lbl := Label.new()
-	nim_lbl.text = "NIM"
-	nim_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	UITheme.apply_label(nim_lbl, _COL_TEXT_MID, int(ref * 0.022))
-	reward_box.add_child(nim_lbl)
+	reward_lbl.text = "+%d" % int(roundf(reward)) if absf(reward - roundf(reward)) < 0.01 else "+%.2f" % reward
+	UITheme.apply_label(reward_lbl, _COL_TEXT_BROWN, int(ref * 0.025))
+	nim_row.add_child(reward_lbl)
 
 	# ── Bottom content ──
 	if is_claimed:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", int(ref * 0.008))
 		vbox.add_child(row)
-		row.add_child(UITheme.lucide_icon("check", int(ref * 0.026), Color(0.240, 0.620, 0.220)))
+		row.add_child(UITheme.lucide_icon("check", int(ref * 0.024), Color(0.200, 0.580, 0.220)))
 		var lbl := Label.new()
 		lbl.text = "Reward claimed"
-		UITheme.apply_label(lbl, Color(0.240, 0.620, 0.220), int(ref * 0.024))
+		UITheme.apply_label(lbl, Color(0.200, 0.580, 0.220), int(ref * 0.023))
 		row.add_child(lbl)
 
 	elif is_claimable:
-		var done_row := HBoxContainer.new()
-		done_row.add_theme_constant_override("separation", int(ref * 0.008))
-		vbox.add_child(done_row)
-		done_row.add_child(UITheme.lucide_icon("sparkles", int(ref * 0.028), Color(0.820, 0.580, 0.100)))
-		var done_lbl := Label.new()
-		done_lbl.text = "Quest complete!"
-		UITheme.apply_label(done_lbl, Color(0.820, 0.580, 0.100), int(ref * 0.026))
-		done_row.add_child(done_lbl)
-
 		var claim_btn := Button.new()
 		claim_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		claim_btn.custom_minimum_size.y = int(ref * 0.060)
-		claim_btn.text = "Claim Reward"
-		claim_btn.add_theme_font_size_override("font_size", int(ref * 0.030))
-		_warm_btn(claim_btn, 8)
+		claim_btn.custom_minimum_size.y = int(ref * 0.072)
+		claim_btn.text = "CLAIM +%d CHEST%s & +%d %s" % [reward_chests, "" if reward_chests == 1 else "S", int(roundf(reward)), _cur().to_upper()]
+		claim_btn.add_theme_font_size_override("font_size", int(ref * 0.026))
+		_warm_btn(claim_btn, 10)
+		var g_n := StyleBoxFlat.new(); var g_h := StyleBoxFlat.new(); var g_p := StyleBoxFlat.new()
+		for gs in [g_n, g_h, g_p]:
+			gs.set_corner_radius_all(10)
+			gs.border_width_top = 1; gs.border_width_left = 1; gs.border_width_right = 1
+		g_n.bg_color = Color(0.180, 0.620, 0.280); g_n.border_color = Color(0.100, 0.400, 0.160); g_n.border_width_bottom = 4
+		g_h.bg_color = Color(0.220, 0.700, 0.340); g_h.border_color = Color(0.120, 0.460, 0.190); g_h.border_width_bottom = 4
+		g_p.bg_color = Color(0.140, 0.500, 0.220); g_p.border_color = Color(0.080, 0.340, 0.140); g_p.border_width_bottom = 2
+		claim_btn.add_theme_stylebox_override("normal", g_n)
+		claim_btn.add_theme_stylebox_override("hover", g_h)
+		claim_btn.add_theme_stylebox_override("pressed", g_p)
+		claim_btn.add_theme_color_override("font_color", Color.WHITE)
 		claim_btn.pressed.connect(func(): _claim_quest(quest_id, claim_btn))
 		vbox.add_child(claim_btn)
 
 	else:
-		_add_progress_bar(vbox, pct, progress, target, ref)
+		_add_progress_bar(vbox, pct, progress, target, ref, is_bounty)
 
 	return card
 
 
-func _add_progress_bar(vbox: VBoxContainer, pct: float, progress: int, target: int, ref: float) -> void:
+func _add_progress_bar(vbox: VBoxContainer, pct: float, progress: int, target: int, ref: float, is_bounty: bool = false) -> void:
 	var bar_h := int(ref * 0.022)
-	var bar_outer := Control.new()
-	bar_outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar_outer.custom_minimum_size   = Vector2(0, bar_h)
-	bar_outer.clip_contents         = true
-	vbox.add_child(bar_outer)
+	var track := PanelContainer.new()
+	track.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	track.custom_minimum_size = Vector2(0, bar_h)
+	var tst := StyleBoxFlat.new()
+	tst.bg_color = Color(0.820, 0.720, 0.590)
+	tst.border_color = Color(0.640, 0.480, 0.320, 0.7)
+	tst.set_border_width_all(1)
+	tst.set_corner_radius_all(int(bar_h * 0.5))
+	track.add_theme_stylebox_override("panel", tst)
+	vbox.add_child(track)
 
-	# Pixel art köşe efekti: 2px offset iç kare
-	var CORNER := 3  # piksel art köşe boşluğu
+	var inner := Control.new()
+	inner.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	inner.clip_contents = true
+	track.add_child(inner)
 
-	# Arka plan
-	var bg := ColorRect.new()
-	bg.color = _COL_BAR_BG
-	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bar_outer.add_child(bg)
-
-	# Fill — tree'ye eklendikten sonra boyutlanır
-	var fill := ColorRect.new()
-	fill.color    = Color(0.318, 0.576, 0.224)
-	fill.position = Vector2(CORNER, CORNER)
-	fill.size     = Vector2(0, bar_h - CORNER * 2)
-	bar_outer.add_child(fill)
-
-	# Pixel art köşe maskeleri — 4 köşe (bg rengiyle örtülür)
-	var c_tl := ColorRect.new(); c_tl.color = _COL_CARD_BG
-	var c_tr := ColorRect.new(); c_tr.color = _COL_CARD_BG
-	var c_bl := ColorRect.new(); c_bl.color = _COL_CARD_BG
-	var c_br := ColorRect.new(); c_br.color = _COL_CARD_BG
-	for c in [c_tl, c_tr, c_bl, c_br]:
-		c.size = Vector2(CORNER, CORNER)
-		bar_outer.add_child(c)
-
-	var _apply := func():
-		var w := bar_outer.size.x
-		if w <= 0: return
-		fill.size.x = maxf((w - CORNER * 2) * pct, 0.0)
-		# Sol köşeler
-		c_tl.position = Vector2(0, 0)
-		c_bl.position = Vector2(0, bar_h - CORNER)
-		# Sağ köşeler
-		c_tr.position = Vector2(w - CORNER, 0)
-		c_br.position = Vector2(w - CORNER, bar_h - CORNER)
-
-	bar_outer.resized.connect(_apply)
-	bar_outer.draw.connect(func():
-		if bar_outer.size.x > 0: _apply.call()
-	)
-	bar_outer.queue_redraw()
+	if pct > 0.0:
+		var fill := Panel.new()
+		fill.anchor_left = 0.0; fill.anchor_right = clampf(pct, 0.04, 1.0)
+		fill.anchor_top = 0.0; fill.anchor_bottom = 1.0
+		fill.offset_left = 1; fill.offset_right = -1
+		fill.offset_top = 1; fill.offset_bottom = -1
+		var fst := StyleBoxFlat.new()
+		fst.bg_color = Color(0.840, 0.320, 0.160) if is_bounty else Color(0.240, 0.640, 0.280)
+		fst.set_corner_radius_all(int(bar_h * 0.5))
+		fill.add_theme_stylebox_override("panel", fst)
+		inner.add_child(fill)
 
 	var prog_hbox := HBoxContainer.new()
 	vbox.add_child(prog_hbox)
 	var prog_lbl := Label.new()
-	prog_lbl.text = "%d of %d" % [progress, target]
+	prog_lbl.text = "%d / %d" % [progress, target]
 	prog_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	UITheme.apply_label(prog_lbl, _COL_TEXT_MID, int(ref * 0.024))
+	UITheme.apply_label(prog_lbl, _COL_TEXT_MID, int(ref * 0.022))
 	prog_hbox.add_child(prog_lbl)
 	var pct_lbl := Label.new()
-	pct_lbl.text = "%d pct" % int(pct * 100)
-	UITheme.apply_label(pct_lbl, _COL_TEXT_BROWN, int(ref * 0.024))
+	pct_lbl.text = "%d%%" % int(roundf(pct * 100.0))
+	UITheme.apply_label(pct_lbl, _COL_TEXT_BROWN, int(ref * 0.022))
 	prog_hbox.add_child(pct_lbl)
 
 
