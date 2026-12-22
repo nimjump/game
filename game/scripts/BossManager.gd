@@ -32,6 +32,9 @@ const DLG_LINE_DUR               := 2.55    # Well-paced 3-line dramatic banter
 const SHATTER_DUR                := 0.95    # Dramatic wings shatter & arena pop-in
 const LOOT_MAX_DUR               := 11.50   # Generous coin & bonus perk scramble timer
 const EXIT_ASCENT_DUR            := 2.20    # Triumphant winged sky ascent return
+const DEFEAT_HITSTOP_DUR         := 0.18    # Brief frozen impact beat on lethal boss hit
+const DEFEAT_IMPACT_DUR          := 1.25    # Knockback stagger & KO flash before dialogue opens
+const DEFEAT_DRIFT_DUR           := 0.85    # Smooth ease-in-out glide into hover spot
 const DEFEAT_LINE_DUR            := 2.30    # Mercy defeat dialogue pacing per line
 const DEFEAT_ASCENT_DUR          := 1.75    # Winged escape back to normal world
 
@@ -343,6 +346,10 @@ var _saved_jump_boost_t  : float = 0.0
 var _saved_flight_type   : String = ""
 var _saved_flight_timer  : float = 0.0
 var _particles           : Array[Dictionary] = []
+var _defeat_hit_pos      : Vector2 = Vector2.ZERO
+var _defeat_knock_vel    : Vector2 = Vector2.ZERO
+var _defeat_drift_start  : Vector2 = Vector2.ZERO
+var _defeat_dlg_started  : bool = false
 
 # ── Native NimJump UITheme CanvasLayer (Responsive on resize) ─────
 var _ui_layer         : CanvasLayer = null
@@ -628,12 +635,18 @@ func reset_for_new_run(run_seed: int = 0) -> void:
 	_dlg_idx = 0
 	_dlg_line_timer = 0.0
 	_dlg_chars_shown = 0.0
+	_defeat_hit_pos = Vector2.ZERO
+	_defeat_knock_vel = Vector2.ZERO
+	_defeat_drift_start = Vector2.ZERO
+	_defeat_dlg_started = false
 
 	_clear_portal()
 	_clear_arena_nodes()
 	_hide_all_ui()
 	if is_instance_valid(_player):
 		_player.GRAVITY = -1.0
+		if is_instance_valid(_player._anim_sprite):
+			_player._anim_sprite.rotation = 0.0
 
 
 func _tex(path: String) -> Texture2D:
@@ -2593,8 +2606,9 @@ func _hurt_player() -> void:
 	var had_shield := bool(_player.has_shield)
 	if not had_shield and _player.lives <= 1:
 		_play_sfx("damage")
-		_gm.apply_camera_shake(8.0, 0.30)
-		_spawn_burst(_player.global_position, "res://assets/particles/portal_orangeParticle.png", 14, Color(1.0, 0.45, 0.25))
+		_gm.apply_camera_shake(11.0, 0.42)
+		_spawn_burst(_player.global_position, "res://assets/particles/portal_orangeParticle.png", 18, Color(1.0, 0.42, 0.22))
+		_spawn_burst(_player.global_position, "res://assets/particles/portal_yellowParticle.png", 10, Color(1.0, 0.92, 0.72))
 		_begin_defeat_cutscene()
 		return
 	_player.hit_enemy()
@@ -2617,22 +2631,30 @@ func _begin_defeat_cutscene() -> void:
 	_boss_contact_danger = false
 	_clear_combat_hazards()
 	if is_instance_valid(_player):
+		_defeat_hit_pos = _player.global_position
+		var away_x := _player.global_position.x - _boss_pos.x
+		var knock_dir := -1.0 if away_x < -4.0 else (1.0 if away_x > 4.0 else (-1.0 if _player.global_position.x > _vw * 0.5 else 1.0))
+		_defeat_knock_vel = Vector2(knock_dir * 225.0, -240.0)
+		_defeat_drift_start = _defeat_hit_pos
 		_player.GRAVITY = -1.0
-		_player.lives = 1
-		_player._hurt_flash = 0.0
+		_player.lives = 0
+		_player.emit_signal("lives_changed", 0)
+		_player._hurt_flash = 0.72
 		_player._invincible = 99.0
 		_player.velocity = Vector2.ZERO
 		if is_instance_valid(_player._anim_sprite):
-			_player._anim_sprite.play("stand")
-	if is_instance_valid(_boss_bar_panel):
-		_boss_bar_panel.visible = false
-	if is_instance_valid(_boss_floating_hud):
-		_boss_floating_hud.visible = false
+			_player._anim_sprite.play("hurt")
 	if is_instance_valid(_tether_overlay):
 		_tether_overlay.active = false
 		_tether_overlay.visible = false
 	if is_instance_valid(_banner_panel):
 		_banner_panel.visible = false
+	if is_instance_valid(_dlg_panel):
+		_dlg_panel.visible = false
+		_dlg_panel.modulate.a = 0.0
+	if is_instance_valid(_fade_rect) and not (_gm and _gm._is_seeking):
+		_fade_rect.visible = true
+		_fade_rect.color = Color(0.75, 0.08, 0.08, 0.24)
 
 	var cfg : Dictionary = BOSS_CONFIGS[_boss_id]
 	var boss_name : String = str(cfg["name"])
@@ -2648,7 +2670,7 @@ func _begin_defeat_cutscene() -> void:
 	_dlg_idx = 0
 	_dlg_line_timer = 0.0
 	_dlg_chars_shown = 0.0
-	_show_dialogue_line(0)
+	_defeat_dlg_started = false
 	_play_sfx("boss_roar")
 
 	state = State.DEFEAT_DIALOGUE
@@ -2656,18 +2678,99 @@ func _begin_defeat_cutscene() -> void:
 
 
 func _tick_defeat_dialogue(delta: float) -> void:
-	var hover_target := Vector2(_vw * 0.5, _arena_y + 115.0 + sin(_state_timer * 3.8) * 7.0)
-	_player.global_position = _player.global_position.lerp(hover_target, minf(6.5 * delta, 1.0))
-	_player.velocity = Vector2.ZERO
+	if is_instance_valid(_player) and _player._hurt_flash > 0.0:
+		_player._hurt_flash = maxf(0.0, _player._hurt_flash - delta)
 
 	var boss_bob := Vector2(sin(_state_timer * 1.8) * 10.0, cos(_state_timer * 2.4) * 7.0)
-	_boss_pos = _boss_pos.lerp(_boss_home_pos + boss_bob, minf(5.0 * delta, 1.0))
+	_boss_pos = _boss_pos.lerp(_boss_home_pos + boss_bob, minf(3.2 * delta, 1.0))
 	if is_instance_valid(_boss_root):
 		_boss_root.global_position = _boss_pos
 	_animate_boss_visuals(delta)
 
+	# Phase 1: Brief hitstop right at impact spot (player stays put in hurt pose)
+	if _state_timer < DEFEAT_HITSTOP_DUR:
+		if is_instance_valid(_player):
+			var jit := sin(_state_timer * 95.0) * 3.0
+			_player.global_position = _defeat_hit_pos + Vector2(jit, -jit * 0.4)
+			_player.velocity = Vector2.ZERO
+			if is_instance_valid(_player._anim_sprite):
+				_player._anim_sprite.modulate = Color(1.0, 0.35, 0.35, 1.0)
+		return
+
+	# Fade out boss fight HUD smoothly rather than vanishing in 1 frame
+	var hud_a := clampf(1.0 - (_state_timer - DEFEAT_HITSTOP_DUR) / 0.42, 0.0, 1.0)
+	if is_instance_valid(_boss_bar_panel) and not (_gm and _gm._is_seeking):
+		_boss_bar_panel.modulate.a = hud_a
+		if hud_a <= 0.01:
+			_boss_bar_panel.visible = false
+	if is_instance_valid(_boss_floating_hud) and not (_gm and _gm._is_seeking):
+		_boss_floating_hud.modulate.a = hud_a
+		if hud_a <= 0.01:
+			_boss_floating_hud.visible = false
+
+	# Soft red hit pulse on screen fading cleanly out
+	if is_instance_valid(_fade_rect) and not (_gm and _gm._is_seeking):
+		var pulse_a := clampf(0.24 * (1.0 - (_state_timer - DEFEAT_HITSTOP_DUR) / 0.62), 0.0, 0.24)
+		_fade_rect.visible = (pulse_a > 0.005)
+		_fade_rect.color = Color(0.75, 0.08, 0.08, pulse_a)
+
+	# Phase 2: Weighty damped knockback & stagger before any movement toward center
+	if _state_timer < DEFEAT_IMPACT_DUR:
+		if is_instance_valid(_player):
+			_defeat_knock_vel.x *= maxf(0.0, 1.0 - 2.6 * delta)
+			_defeat_knock_vel.y += 520.0 * delta
+			_player.global_position += _defeat_knock_vel * delta
+			_player.global_position.x = clampf(_player.global_position.x, 48.0, _vw - 48.0)
+			_player.global_position.y = clampf(_player.global_position.y, _arena_y - 105.0, _arena_y + 275.0)
+			_player.velocity = _defeat_knock_vel
+			if is_instance_valid(_player._anim_sprite):
+				var tilt_dir := 1.0 if _defeat_knock_vel.x >= 0.0 else -1.0
+				var imp_t := clampf((_state_timer - DEFEAT_HITSTOP_DUR) / 0.35, 0.0, 1.0)
+				_player._anim_sprite.rotation = lerpf(0.0, tilt_dir * 0.42, imp_t)
+				var red_fade := clampf((_state_timer - DEFEAT_HITSTOP_DUR) / 0.55, 0.0, 1.0)
+				_player._anim_sprite.modulate = Color(1.0, 0.35 + 0.65 * red_fade, 0.35 + 0.65 * red_fade, 1.0)
+		return
+
+	# Phase 3: Mercy beat — restore 1 spare heart, sparkle burst, ease gently to hover spot, fade in dialogue
+	if not _defeat_dlg_started:
+		_defeat_dlg_started = true
+		_defeat_drift_start = _player.global_position if is_instance_valid(_player) else Vector2(_vw * 0.5, _arena_y + 115.0)
+		if is_instance_valid(_player):
+			_player.lives = 1
+			_player.emit_signal("lives_changed", 1)
+			_player._hurt_flash = 0.0
+			_player.velocity = Vector2.ZERO
+			if is_instance_valid(_player._anim_sprite):
+				_player._anim_sprite.play("stand")
+				_player._anim_sprite.modulate = Color.WHITE
+			_spawn_burst(_player.global_position, "res://assets/particles/portal_yellowParticle.png", 12, Color(0.68, 0.92, 1.0))
+		if is_instance_valid(_boss_bar_panel):
+			_boss_bar_panel.visible = false
+			_boss_bar_panel.modulate.a = 1.0
+		if is_instance_valid(_boss_floating_hud):
+			_boss_floating_hud.visible = false
+			_boss_floating_hud.modulate.a = 1.0
+		if is_instance_valid(_fade_rect):
+			_fade_rect.visible = false
+		_dlg_line_timer = 0.0
+		_dlg_chars_shown = 0.0
+		_show_dialogue_line(0)
+		if is_instance_valid(_dlg_panel) and not (_gm and _gm._is_seeking):
+			_dlg_panel.visible = true
+			_dlg_panel.modulate.a = 0.0
+
+	var dlg_elapsed := _state_timer - DEFEAT_IMPACT_DUR
+	var hover_target := Vector2(_vw * 0.5, _arena_y + 115.0 + sin(dlg_elapsed * 3.8) * 7.0)
+	if is_instance_valid(_player):
+		var dt := clampf(dlg_elapsed / DEFEAT_DRIFT_DUR, 0.0, 1.0)
+		var smooth := dt * dt * (3.0 - 2.0 * dt)
+		_player.global_position = _defeat_drift_start.lerp(hover_target, smooth)
+		_player.velocity = Vector2.ZERO
+		if is_instance_valid(_player._anim_sprite):
+			_player._anim_sprite.rotation = lerpf(_player._anim_sprite.rotation, 0.0, minf(6.5 * delta, 1.0))
+
 	if is_instance_valid(_dlg_panel) and not (_gm and _gm._is_seeking):
-		_dlg_panel.modulate.a = clampf(_state_timer / 0.25, 0.0, 1.0)
+		_dlg_panel.modulate.a = clampf(dlg_elapsed / 0.35, 0.0, 1.0)
 
 	_dlg_line_timer += delta
 	if _dlg_idx < _dlg_lines.size():
@@ -2703,6 +2806,18 @@ func _begin_defeat_ascent() -> void:
 			_discard_node_immediate(ap)
 	_arena_platforms.clear()
 	_plat_motions.clear()
+
+	if is_instance_valid(_player._anim_sprite):
+		_player._anim_sprite.rotation = 0.0
+		_player._anim_sprite.modulate = Color.WHITE
+	if is_instance_valid(_boss_bar_panel):
+		_boss_bar_panel.visible = false
+		_boss_bar_panel.modulate.a = 1.0
+	if is_instance_valid(_boss_floating_hud):
+		_boss_floating_hud.visible = false
+		_boss_floating_hud.modulate.a = 1.0
+	if is_instance_valid(_fade_rect):
+		_fade_rect.visible = false
 
 	_player.activate_powerup("wings")
 	_player.powerup_timer = 99.0
@@ -2914,10 +3029,10 @@ func _create_loot_entry(kind: String, start_pos: Vector2, vel: Vector2, grav: fl
 	var tint := Color.WHITE
 	match kind:
 		"jetpack":
-			tex_path = "res://assets/items/jetpack_item.png"
+			tex_path = "res://assets/items/reindeer_sleigh_item.svg" if NewYearTheme.enabled else "res://assets/items/jetpack_item.png"
 			sz = 34.0
 		"wings":
-			tex_path = "res://assets/items/powerup_wings.png"
+			tex_path = "res://assets/items/reindeer_wings_item.svg" if NewYearTheme.enabled else "res://assets/items/powerup_wings.png"
 			sz = 34.0
 		"speed_boost":
 			tex_path = "res://assets/items/powerup_speed.png"
@@ -2971,6 +3086,27 @@ func _create_loot_entry(kind: String, start_pos: Vector2, vel: Vector2, grav: fl
 		"rest_pos": start_pos,
 		"collected": false,
 	})
+
+
+func refresh_holiday_loot() -> void:
+	if not _visual:
+		return
+	var tex_jet := _tex("res://assets/items/reindeer_sleigh_item.svg" if NewYearTheme.enabled else "res://assets/items/jetpack_item.png")
+	var tex_wng := _tex("res://assets/items/reindeer_wings_item.svg" if NewYearTheme.enabled else "res://assets/items/powerup_wings.png")
+	for entry in _loot_items:
+		if not (entry is Dictionary) or bool(entry.get("collected", false)):
+			continue
+		var kind := str(entry.get("kind", ""))
+		if kind != "jetpack" and kind != "wings":
+			continue
+		var spr = entry.get("node")
+		if not is_instance_valid(spr) or not (spr is Sprite2D):
+			continue
+		var tex : Texture2D = tex_jet if kind == "jetpack" else tex_wng
+		if tex != null and tex.get_width() > 0:
+			spr.texture = tex
+			var sc := 34.0 / float(tex.get_width())
+			spr.scale = Vector2(sc, sc)
 
 
 func _tick_victory_loot(delta: float, rdir: int) -> void:
@@ -3366,6 +3502,9 @@ func _restore_normal_world_after_defeat() -> void:
 	_player._ov_jet             = false
 	_player._ov_flame           = false
 	_player._glow_state         = -1
+	if is_instance_valid(_player._anim_sprite):
+		_player._anim_sprite.rotation = 0.0
+		_player._anim_sprite.modulate = Color.WHITE
 	if is_instance_valid(_player._overlay_wing_l):
 		_player._overlay_wing_l.rotation = 0.0
 		_player._overlay_wing_l.visible = false
@@ -3514,11 +3653,15 @@ func sync_visuals_after_seek() -> void:
 				_fade_rect.visible = (alpha > 0.001)
 				_fade_rect.color = Color(0.0, 0.0, 0.0, alpha)
 		State.DEFEAT_DIALOGUE:
-			_show_dialogue_line(_dlg_idx)
-			if is_instance_valid(_dlg_panel):
-				_dlg_panel.modulate.a = clampf(_state_timer / 0.25, 0.0, 1.0)
-			if is_instance_valid(_dlg_body_lbl) and _dlg_idx < _dlg_lines.size():
-				_dlg_body_lbl.text = str(_dlg_lines[_dlg_idx]["text"]).substr(0, int(_dlg_chars_shown))
+			if _defeat_dlg_started:
+				_show_dialogue_line(_dlg_idx)
+				if is_instance_valid(_dlg_panel):
+					_dlg_panel.visible = true
+					_dlg_panel.modulate.a = clampf((_state_timer - DEFEAT_IMPACT_DUR) / 0.35, 0.0, 1.0)
+				if is_instance_valid(_dlg_body_lbl) and _dlg_idx < _dlg_lines.size():
+					_dlg_body_lbl.text = str(_dlg_lines[_dlg_idx]["text"]).substr(0, int(_dlg_chars_shown))
+			elif is_instance_valid(_dlg_panel):
+				_dlg_panel.visible = false
 		State.DEFEAT_ASCENT:
 			if is_instance_valid(_banner_panel):
 				_banner_lbl.text = "SPARED BY %s" % str(cfg["name"])

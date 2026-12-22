@@ -1104,6 +1104,8 @@ func _apply_new_year_theme() -> void:
 		_ny_garland.visible = _ny_theme_enabled
 	if is_instance_valid(_gm) and _gm.has_method("refresh_holiday_items"):
 		_gm.call("refresh_holiday_items")
+	if is_instance_valid(_gm) and _gm.has_method("_update_powerup_hud"):
+		_gm.call("_update_powerup_hud")
 	if is_instance_valid(_player) and _player.has_method("_sync_cosmetic_anim_pose"):
 		_player.call("_sync_cosmetic_anim_pose")
 
@@ -5446,7 +5448,7 @@ func _build_settings_popup() -> void:
 	ny_row.add_child(ny_toggle)
 
 	var ny_desc := Label.new()
-	ny_desc.text = "Cozy winter backdrop, snow platforms, snowfall & Santa reindeer sleigh"
+	ny_desc.text = "Winter backdrop, snow platforms, snowfall; Jetpack & Wings become Santa's sleigh"
 	ny_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	UITheme.apply_label(ny_desc, S_MID, int(_p(0.022)))
 	ny_vb.add_child(ny_desc)

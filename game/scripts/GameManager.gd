@@ -599,25 +599,63 @@ func refresh_holiday_items() -> void:
 		_t(it + "powerup_bubble.png"),
 		_t(it + "debuff_mirror.png"),
 	]
+	var mb_frames : Array = _item_frames[Item.ItemType.MYSTERY_BOX]
 	for entry in _interactables:
 		if not (entry is Dictionary): continue
 		var area = entry.get("area")
-		if not is_instance_valid(area) or not (area is Item): continue
-		var item := area as Item
-		if item.item_type == Item.ItemType.JETPACK or item.item_type == Item.ItemType.WINGS:
-			if is_instance_valid(item._anim):
-				var tex : Texture2D = fly_a if item.item_type == Item.ItemType.JETPACK else fly_b
-				if tex != null:
-					var sf := SpriteFrames.new()
-					sf.add_animation("idle")
-					sf.set_animation_loop("idle", true)
-					sf.set_animation_speed("idle", 6.0)
-					sf.add_frame("idle", tex)
-					item._anim.sprite_frames = sf
+		if not is_instance_valid(area): continue
+		if area is Item:
+			var item := area as Item
+			if item.item_type == Item.ItemType.JETPACK or item.item_type == Item.ItemType.WINGS:
+				if is_instance_valid(item._anim):
+					var tex : Texture2D = fly_a if item.item_type == Item.ItemType.JETPACK else fly_b
+					if tex != null:
+						var sf := SpriteFrames.new()
+						sf.add_animation("idle")
+						sf.set_animation_loop("idle", true)
+						sf.set_animation_speed("idle", 6.0)
+						sf.add_frame("idle", tex)
+						item._anim.sprite_frames = sf
+						item._anim.play("idle")
+						var md := maxf(float(tex.get_width()), float(tex.get_height()))
+						if md > 0.0:
+							item._anim.scale = Vector2((VW * 0.053) / md, (VW * 0.053) / md)
+			elif item.item_type == Item.ItemType.MYSTERY_BOX:
+				if is_instance_valid(item._anim):
+					var sf_mb := SpriteFrames.new()
+					sf_mb.add_animation("idle")
+					sf_mb.set_animation_loop("idle", true)
+					sf_mb.set_animation_speed("idle", 12.0)
+					for ftex in mb_frames:
+						if ftex != null:
+							sf_mb.add_frame("idle", ftex)
+					item._anim.sprite_frames = sf_mb
 					item._anim.play("idle")
-					var md := maxf(float(tex.get_width()), float(tex.get_height()))
-					if md > 0.0:
-						item._anim.scale = Vector2((VW * 0.053) / md, (VW * 0.053) / md)
+					if mb_frames.size() > 0 and mb_frames[0] != null:
+						var md_mb := maxf(float(mb_frames[0].get_width()), float(mb_frames[0].get_height()))
+						if md_mb > 0.0:
+							item._anim.scale = Vector2((VW * 0.053) / md_mb, (VW * 0.053) / md_mb)
+		elif str(entry.get("type", "")) == "card" and not bool(entry.get("used", false)):
+			var cd = entry.get("data")
+			if cd is Dictionary:
+				var anim_node = cd.get("anim")
+				if is_instance_valid(anim_node) and anim_node is AnimatedSprite2D:
+					var sf_c := SpriteFrames.new()
+					sf_c.add_animation("spin")
+					sf_c.set_animation_loop("spin", true)
+					sf_c.set_animation_speed("spin", 8.0)
+					for ctex in _lucky_textures:
+						if ctex != null:
+							sf_c.add_frame("spin", ctex)
+					anim_node.sprite_frames = sf_c
+					anim_node.play("spin")
+					cd["sf"] = sf_c
+					if _lucky_textures.size() > 0 and _lucky_textures[0] != null:
+						var md_c := maxf(float(_lucky_textures[0].get_width()), float(_lucky_textures[0].get_height()))
+						if md_c > 0.0:
+							anim_node.scale = Vector2((VW * 0.053) / md_c, (VW * 0.053) / md_c)
+	if is_instance_valid(_boss_manager) and _boss_manager.has_method("refresh_holiday_loot"):
+		_boss_manager.call("refresh_holiday_loot")
 
 
 # ───────────────────────────────────────────────────────────────────
