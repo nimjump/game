@@ -54,19 +54,19 @@ var _countdown_accum := 0.0
 var _streak_day        := 1
 var _cycle_day         := 1
 var _claimable_chests  := 1
-var _claimable_nim     := 10.0
+var _claimable_nim     := 1.0
 var _next_day_chests   := 1
-var _next_day_nim      := 15.0
+var _next_day_nim      := 2.0
 var _already_claimed   := false
 var _reset_at_unix     := 0
 var _calendar_data     : Array = [
-	{"day": 1, "chests": 1, "nim": 10,  "label": "Day 1", "mega": false},
-	{"day": 2, "chests": 1, "nim": 15,  "label": "Day 2", "mega": false},
-	{"day": 3, "chests": 1, "nim": 25,  "label": "Day 3", "mega": false},
-	{"day": 4, "chests": 2, "nim": 30,  "label": "Day 4", "mega": false},
-	{"day": 5, "chests": 2, "nim": 45,  "label": "Day 5", "mega": false},
-	{"day": 6, "chests": 2, "nim": 60,  "label": "Day 6", "mega": false},
-	{"day": 7, "chests": 4, "nim": 150, "label": "MEGA 7", "mega": true},
+	{"day": 1, "chests": 1, "nim": 1,  "label": "Day 1", "mega": false},
+	{"day": 2, "chests": 1, "nim": 2,  "label": "Day 2", "mega": false},
+	{"day": 3, "chests": 1, "nim": 3,  "label": "Day 3", "mega": false},
+	{"day": 4, "chests": 2, "nim": 4,  "label": "Day 4", "mega": false},
+	{"day": 5, "chests": 2, "nim": 5,  "label": "Day 5", "mega": false},
+	{"day": 6, "chests": 2, "nim": 6,  "label": "Day 6", "mega": false},
+	{"day": 7, "chests": 4, "nim": 7, "label": "MEGA 7", "mega": true},
 ]
 
 
@@ -326,7 +326,7 @@ func _refresh() -> void:
 				_claimable_chests = int(d.get("claimable_chests", 0))
 				_claimable_nim    = float(d.get("claimable_nim", 0.0))
 				_next_day_chests  = int(d.get("next_day_chests", 1))
-				_next_day_nim     = float(d.get("next_day_nim", 15.0))
+				_next_day_nim     = float(d.get("next_day_nim", 2.0))
 				_already_claimed  = bool(d.get("already_claimed", false))
 				_reset_at_unix    = int(d.get("reset_at", 0))
 				var cal_arr = d.get("calendar", [])
@@ -451,7 +451,7 @@ func _refresh_calendar() -> void:
 func _build_day_card(entry: Dictionary, ref: float) -> Control:
 	var day       : int  = int(entry.get("day", 1))
 	var chests    : int  = int(entry.get("chests", 1))
-	var nim       : int  = int(entry.get("nim", 10))
+	var nim       : int  = int(entry.get("nim", 1))
 	var is_mega   : bool = bool(entry.get("mega", day == 7))
 	var is_today  : bool = (day == _cycle_day)
 	var is_past   : bool = (day < _cycle_day)
@@ -565,6 +565,11 @@ func _on_claim_pressed() -> void:
 				profile_updated.emit(d["profile"])
 			_render_state()
 			var msg := "Claimed +%d %s & +%d %s!" % [r_chests, _chest_word(r_chests), int(r_nim), _cur()]
+			var payout := str(d.get("payout_status", "game_only"))
+			if payout == "queued":
+				msg = "+%d %s · %s NIM queued" % [r_chests, _chest_word(r_chests), str(d.get("queued_nim", 0.0))]
+			elif payout != "game_only":
+				msg = "+%d %s · NIM not queued" % [r_chests, _chest_word(r_chests)]
 			_status_lbl.text = msg
 			var inst := Toast.get_instance()
 			if inst: inst.show_toast(msg, Toast.Kind.SUCCESS)

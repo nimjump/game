@@ -566,7 +566,7 @@ func (s *Store) queueReward(playerID string, amountNIM float64, reason string, a
 		return nil, fmt.Errorf("wallet_lookup: %w", err)
 	}
 
-	if applyChannelMultiplier && walletInfo != nil && walletInfo.AuthSource == models.AuthSourceWeb {
+	if applyChannelMultiplier && !strings.HasPrefix(reason, ReasonStreak+":day=") && walletInfo != nil && walletInfo.AuthSource == models.AuthSourceWeb {
 		amountNIM *= WebAuthRewardMultiplier
 		reason = reason + ":web_half"
 	}

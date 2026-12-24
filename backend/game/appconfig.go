@@ -348,7 +348,9 @@ func (s *Store) GetStreakCalendar() []StreakCalendarDay {
 func (s *Store) StreakCalendarReward(day int) StreakCalendarDay {
 	cal := s.GetStreakCalendar()
 	idx := StreakCycleDay(day) - 1
-	return cal[idx]
+	entry := cal[idx]
+	entry.NIM = int(s.ComputeStreakReward(day))
+	return entry
 }
 
 func (s *Store) GetAppConfig() AppConfig {

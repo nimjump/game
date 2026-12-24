@@ -27,6 +27,10 @@ func (s *Server) handleStreakStatus(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
+	calendar := s.Store.GetStreakCalendar()
+	for i := range calendar {
+		calendar[i].NIM = int(s.Store.ComputeStreakReward(st.StreakDay-st.CycleDay+i+1))
+	}
 	writeJSON(ctx, 200, map[string]any{
 		"ok":                       true,
 		"streak_day":               st.StreakDay,
@@ -37,7 +41,7 @@ func (s *Server) handleStreakStatus(ctx *fasthttp.RequestCtx) {
 		"next_day_nim":             st.NextDayNIM,
 		"already_claimed":          st.AlreadyClaimed,
 		"reset_at":                 st.ResetAt,
-		"calendar":                 s.Store.GetStreakCalendar(),
+		"calendar":                 calendar,
 		"reward_base_nim":          s.Store.StreakRewardBaseNIM(),
 		"reward_extra_per_day_nim": s.Store.StreakRewardExtraPerDayNIM(),
 		"reward_max_nim":           s.Store.StreakRewardMaxNIM(),
@@ -93,7 +97,7 @@ func (s *Server) handleStreakClaim(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	log.Printf("[STREAK_CLAIM] ok player=%s day=%d chests=%d nim=%.0f",
+	log.Printf("[STREAK_CLAIM] ok player=%s day=%d chests=%d nim=%.5f",
 		playerID[:min8(playerID)], result.Day, result.Chests, result.AmountNIM)
 	writeJSON(ctx, 200, map[string]any{
 		"ok":            true,

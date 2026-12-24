@@ -52,7 +52,7 @@ func TestStreak7DayCalendar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ClaimStreakReward: %v", err)
 	}
-	if res.Day != 1 || res.Chests != 1 || res.AmountNIM != 10 {
+	if res.Day != 1 || res.Chests != 1 || res.AmountNIM != 1 {
 		t.Fatalf("unexpected day 1 streak claim: %+v", res)
 	}
 
@@ -62,8 +62,8 @@ func TestStreak7DayCalendar(t *testing.T) {
 	}
 
 	inv, _ := st.GetOrInitInventory(pid)
-	if inv.Chests != 2 || inv.NIMBalance != 10 {
-		t.Fatalf("expected 2 chests and 10 NIM balance, got chests=%d nim=%d", inv.Chests, inv.NIMBalance)
+	if inv.Chests != 2 || inv.NIMBalance != 1 {
+		t.Fatalf("expected 2 chests and 1 NIM balance, got chests=%d nim=%d", inv.Chests, inv.NIMBalance)
 	}
 }
 
@@ -159,3 +159,11 @@ func TestAdminBossRewardsConfig(t *testing.T) {
 	}
 }
 
+func TestStreakPayoutSchedule(t *testing.T) {
+	st := openTestStore(t)
+	for day, want := range map[int]int{1: 1, 2: 2, 7: 7, 8: 8, 9: 9, 10: 10, 11: 10, 21: 10} {
+		if st.StreakCalendarReward(day).NIM != want || st.ComputeStreakReward(day) != float64(want) {
+			t.Fatalf("day %d expected %d", day, want)
+		}
+	}
+}

@@ -39,8 +39,8 @@ func floatEnvOr(key string, def float64) float64 {
 }
 
 const (
-	defaultStreakRewardBaseNIM        = 0.2
-	defaultStreakRewardExtraPerDayNIM = 0.5
+	defaultStreakRewardBaseNIM        = 1.0
+	defaultStreakRewardExtraPerDayNIM = 1.0
 	defaultStreakRewardMaxNIM         = 10.0
 
 	keyStreakClaimPfx = "streakclaim:" // prefix + playerID + ":" + day
@@ -56,13 +56,13 @@ type StreakCalendarDay struct {
 }
 
 var StreakCalendar = []StreakCalendarDay{
-	{Day: 1, Chests: 1, NIM: 10, Label: "Day 1", Mega: false},
-	{Day: 2, Chests: 1, NIM: 15, Label: "Day 2", Mega: false},
-	{Day: 3, Chests: 1, NIM: 25, Label: "Day 3", Mega: false},
-	{Day: 4, Chests: 2, NIM: 30, Label: "Day 4", Mega: false},
-	{Day: 5, Chests: 2, NIM: 45, Label: "Day 5", Mega: false},
-	{Day: 6, Chests: 2, NIM: 60, Label: "Day 6", Mega: false},
-	{Day: 7, Chests: 4, NIM: 150, Label: "MEGA 7", Mega: true},
+	{Day: 1, Chests: 1, NIM: 1, Label: "Day 1", Mega: false},
+	{Day: 2, Chests: 1, NIM: 2, Label: "Day 2", Mega: false},
+	{Day: 3, Chests: 1, NIM: 3, Label: "Day 3", Mega: false},
+	{Day: 4, Chests: 2, NIM: 4, Label: "Day 4", Mega: false},
+	{Day: 5, Chests: 2, NIM: 5, Label: "Day 5", Mega: false},
+	{Day: 6, Chests: 2, NIM: 6, Label: "Day 6", Mega: false},
+	{Day: 7, Chests: 4, NIM: 7, Label: "MEGA 7", Mega: true},
 }
 
 func StreakCycleDay(day int) int {
@@ -90,26 +90,11 @@ func streakClaimKey(playerID, day string) []byte {
 	return []byte(fmt.Sprintf("%s%s:%s", keyStreakClaimPfx, playerID, day))
 }
 
-func (s *Store) StreakRewardBaseNIM() float64 {
-	if v := s.GetAppConfig().StreakRewardBaseNIM; v != nil {
-		return *v
-	}
-	return floatEnvOr("STREAK_REWARD_BASE_NIM", defaultStreakRewardBaseNIM)
-}
+func (s *Store) StreakRewardBaseNIM() float64 { return defaultStreakRewardBaseNIM }
 
-func (s *Store) StreakRewardExtraPerDayNIM() float64 {
-	if v := s.GetAppConfig().StreakRewardExtraPerDayNIM; v != nil {
-		return *v
-	}
-	return floatEnvOr("STREAK_REWARD_EXTRA_PER_DAY_NIM", defaultStreakRewardExtraPerDayNIM)
-}
+func (s *Store) StreakRewardExtraPerDayNIM() float64 { return defaultStreakRewardExtraPerDayNIM }
 
-func (s *Store) StreakRewardMaxNIM() float64 {
-	if v := s.GetAppConfig().StreakRewardMaxNIM; v != nil {
-		return *v
-	}
-	return floatEnvOr("STREAK_REWARD_MAX_NIM", defaultStreakRewardMaxNIM)
-}
+func (s *Store) StreakRewardMaxNIM() float64 { return defaultStreakRewardMaxNIM }
 
 func (s *Store) ComputeStreakReward(day int) float64 {
 	if day <= 0 {
@@ -303,7 +288,7 @@ func (s *Store) ClaimStreakReward(playerID, ip string) (StreakClaimResult, error
 	var queuedNIM float64
 	// Report queue state separately from the in-game balance.
 	if s.CanEarnNIM(playerID) {
-		onChainNIM := s.ComputeStreakReward(day)
+		onChainNIM := amountNIM
 		if onChainNIM > 0 {
 			reason := fmt.Sprintf("%s:day=%d", ReasonStreak, day)
 			reward, queueErr := s.QueueReward(playerID, onChainNIM, reason)
@@ -321,6 +306,9 @@ func (s *Store) ClaimStreakReward(playerID, ip string) (StreakClaimResult, error
 		}
 	}
 
+	if payoutStatus != "game_only" {
+		amountNIM = queuedNIM
+	}
 	log.Printf("[STREAK_CLAIM] player=%s ip=%s day=%d cycle=%d chests=%d nim=%d",
 		playerID[:min8s(playerID)], ip, day, rec.CycleDay, chests, cal.NIM)
 	return StreakClaimResult{

@@ -215,13 +215,13 @@ func TestAdminPlayersChestsAndStreakCalendarConfig(t *testing.T) {
 		t.Fatalf("admin set config failed: %d %s", cfgCtx.Response.StatusCode(), cfgCtx.Response.Body())
 	}
 
-	// Claim day 1 streak -> grants configured chests and NIM
+	// Claim day 1 streak -> grants configured chests and fixed streak NIM
 	_, _ = store.RecordDailyActivity(pid)
 	claim, cerr := store.ClaimStreakReward(pid, "127.0.0.1")
 	if cerr != nil {
 		t.Fatalf("ClaimStreakReward: %v", cerr)
 	}
-	if claim.Chests != 1 || claim.AmountNIM != 5 {
-		t.Fatalf("expected custom day 1 reward (1 chest, 5 NIM), got %+v", claim)
+	if claim.Chests != 1 || claim.AmountNIM != 1 {
+		t.Fatalf("expected custom chests and fixed day 1 reward (1 chest, 1 NIM), got %+v", claim)
 	}
 }
