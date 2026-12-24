@@ -36,9 +36,9 @@ func (s *Server) BuildClientProfile(playerID string) map[string]any {
 	if pn, err := s.Store.GetNickname(playerID); err == nil && pn != nil && pn.Nickname != "" {
 		nick = pn.Nickname
 	}
-	isNimiqPay := s.Store.IsNimiqPayPlayer(playerID)
+	canEarn := s.Store.CanEarnNIM(playerID)
 	mode := "store"
-	if isNimiqPay {
+	if canEarn {
 		mode = "nimiq_pay"
 	}
 	out := map[string]any{
@@ -46,6 +46,7 @@ func (s *Server) BuildClientProfile(playerID string) map[string]any {
 		"player_id":       playerID,
 		"nickname":        nick,
 		"mode":            mode,
+		"can_earn_nim": canEarn,
 		"coins":           inv.NIMBalance,
 		"unlocked_chars":  inv.UnlockedChars,
 		"selected_char":   inv.SelectedChar,

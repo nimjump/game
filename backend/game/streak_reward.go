@@ -215,6 +215,9 @@ func (s *Store) getStreakClaimRecord(playerID, day string) (*streakClaimRecord, 
 }
 
 type StreakClaimResult struct {
+	RewardID       string
+	PayoutStatus   string
+	QueuedNIM      float64
 	Day            int
 	CycleDay       int
 	Chests         int
@@ -295,18 +298,33 @@ func (s *Store) ClaimStreakReward(playerID, ip string) (StreakClaimResult, error
 		}
 	}
 
-	// Queue only for a signed wallet, never for a guest.
+	payoutStatus := "game_only"
+	var rewardID string
+	var queuedNIM float64
+	// Report queue state separately from the in-game balance.
 	if s.CanEarnNIM(playerID) {
 		onChainNIM := s.ComputeStreakReward(day)
 		if onChainNIM > 0 {
 			reason := fmt.Sprintf("%s:day=%d", ReasonStreak, day)
-			_, _ = s.QueueReward(playerID, onChainNIM, reason)
+			reward, queueErr := s.QueueReward(playerID, onChainNIM, reason)
+			switch {
+			case queueErr != nil:
+				payoutStatus = "queue_failed"
+				log.Printf("[STREAK_CLAIM] reward queue failed: %v", queueErr)
+			case reward == nil:
+				payoutStatus = "not_queued"
+			default:
+				payoutStatus = "queued"
+				rewardID = reward.ID
+				queuedNIM = reward.AmountNIM
+			}
 		}
 	}
 
 	log.Printf("[STREAK_CLAIM] player=%s ip=%s day=%d cycle=%d chests=%d nim=%d",
 		playerID[:min8s(playerID)], ip, day, rec.CycleDay, chests, cal.NIM)
 	return StreakClaimResult{
+		RewardID: rewardID, PayoutStatus: payoutStatus, QueuedNIM: queuedNIM,
 		Day:       day,
 		CycleDay:  rec.CycleDay,
 		Chests:    chests,

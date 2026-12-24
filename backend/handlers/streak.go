@@ -101,6 +101,7 @@ func (s *Server) handleStreakClaim(ctx *fasthttp.RequestCtx) {
 		"cycle_day":     result.CycleDay,
 		"reward_chests": result.Chests,
 		"reward_nim":    result.AmountNIM,
-		"profile":       s.BuildClientProfile(playerID),
+		"payout_status": result.PayoutStatus, "reward_id": result.RewardID, "queued_nim": result.QueuedNIM,
+		"profile": s.BuildClientProfile(playerID),
 	})
 }
