@@ -146,7 +146,7 @@ func (s *Server) handleQuestClaim(ctx *fasthttp.RequestCtx) {
 		if rerr != nil {
 			rewardErr = rerr.Error()
 			log.Printf("[QUEST_CLAIM] QueueReward failed player=%s quest=%s err=%v", playerID[:min8(playerID)], questID, rerr)
-		} else {
+		} else if reward != nil {
 			rewardID = reward.ID
 		}
 	}

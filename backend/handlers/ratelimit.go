@@ -10,7 +10,6 @@ package handlers
 // and removes IPs not seen recently — no memory leak.
 
 import (
-	"hash/fnv"
 	"log"
 	"sync"
 	"time"
@@ -29,7 +28,17 @@ const (
 
 	loginRate      = 0.2 // 1 attempt per 5s sustained
 	loginBurstMult = 5.0 // small burst tolerance for a real admin mistyping their password
+
+	rlTierGuest uint8 = iota
+	rlTierAuthed
+	rlTierStrict
+	rlTierLogin
 )
+
+type rlKey struct {
+	ip   string
+	tier uint8
+}
 
 type bucket struct {
 	tokens    float64
@@ -64,7 +73,7 @@ func (b *bucket) take() bool {
 
 type rlShard struct {
 	mu      sync.RWMutex
-	buckets map[string]*bucket
+	buckets map[rlKey]*bucket
 }
 
 // RateLimiter — 64-shard per-IP token bucket manager built for 10k+ concurrent requests
@@ -75,19 +84,25 @@ type RateLimiter struct {
 func NewRateLimiter() *RateLimiter {
 	rl := &RateLimiter{}
 	for i := range rl.shards {
-		rl.shards[i].buckets = make(map[string]*bucket)
+		rl.shards[i].buckets = make(map[rlKey]*bucket)
 	}
 	go rl.cleanup()
 	return rl
 }
 
-func (rl *RateLimiter) shardFor(key string) *rlShard {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(key))
-	return &rl.shards[h.Sum32()%rlShardCount]
+// shardFor uses an inlined zero-alloc FNV-1a hash over (ip, tier).
+func (rl *RateLimiter) shardFor(key rlKey) *rlShard {
+	var h uint32 = 2166136261
+	for i := 0; i < len(key.ip); i++ {
+		h ^= uint32(key.ip[i])
+		h *= 16777619
+	}
+	h ^= uint32(key.tier)
+	h *= 16777619
+	return &rl.shards[h&(rlShardCount-1)]
 }
 
-func (rl *RateLimiter) getBucket(key string, rate float64, burst float64) *bucket {
+func (rl *RateLimiter) getBucket(key rlKey, rate float64, burst float64) *bucket {
 	sh := rl.shardFor(key)
 	sh.mu.RLock()
 	b, ok := sh.buckets[key]
@@ -124,28 +139,20 @@ func (rl *RateLimiter) getBucket(key string, rate float64, burst float64) *bucke
 
 // Allow — does this IP have tokens? isAuthed=true uses higher limit.
 func (rl *RateLimiter) Allow(ip string, isAuthed bool) bool {
-	rate := guestRate
 	if isAuthed {
-		rate = authedRate
+		return rl.getBucket(rlKey{ip: ip, tier: rlTierAuthed}, authedRate, burstMult).take()
 	}
-	return rl.getBucket(ip+":"+tierStr(isAuthed), rate, burstMult).take()
+	return rl.getBucket(rlKey{ip: ip, tier: rlTierGuest}, guestRate, burstMult).take()
 }
 
 // AllowStrict — dedicated per-IP limit for sensitive/expensive routes (submit, ad reward, chest purchase).
 func (rl *RateLimiter) AllowStrict(ip string) bool {
-	return rl.getBucket(ip+":strict", strictRate, burstMult).take()
-}
-
-func tierStr(authed bool) string {
-	if authed {
-		return "a"
-	}
-	return "g"
+	return rl.getBucket(rlKey{ip: ip, tier: rlTierStrict}, strictRate, burstMult).take()
 }
 
 // AllowLogin — dedicated per-IP bucket for admin login.
 func (rl *RateLimiter) AllowLogin(ip string) bool {
-	return rl.getBucket(ip+":login", loginRate, loginBurstMult).take()
+	return rl.getBucket(rlKey{ip: ip, tier: rlTierLogin}, loginRate, loginBurstMult).take()
 }
 
 func (rl *RateLimiter) cleanup() {
@@ -171,7 +178,7 @@ func (rl *RateLimiter) cleanup() {
 
 func (rl *RateLimiter) Middleware(next fasthttp.RequestHandler, isAuthedFn func(*fasthttp.RequestCtx) bool) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		if string(ctx.Method()) == "OPTIONS" {
+		if ctx.IsOptions() {
 			next(ctx)
 			return
 		}
@@ -198,7 +205,7 @@ func (rl *RateLimiter) Middleware(next fasthttp.RequestHandler, isAuthedFn func(
 // StrictMiddleware enforces a tight per-IP limit that cannot be upgraded by sending a fake Bearer header.
 func (rl *RateLimiter) StrictMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		if string(ctx.Method()) == "OPTIONS" {
+		if ctx.IsOptions() {
 			next(ctx)
 			return
 		}
@@ -217,7 +224,7 @@ func (rl *RateLimiter) StrictMiddleware(next fasthttp.RequestHandler) fasthttp.R
 
 func (rl *RateLimiter) LoginMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		if string(ctx.Method()) == "OPTIONS" {
+		if ctx.IsOptions() {
 			next(ctx)
 			return
 		}

@@ -7185,7 +7185,7 @@ func _ensure_wallet_then_sign() -> void:
 	if not is_instance_valid(_nimiq_bridge) or _nimiq_bridge.auth_verified: return
 	if _pay_connecting or _nimiq_bridge._signing_in_progress: return
 	if not OS.has_feature("web"): return
-	if not bool(JavaScriptBridge.eval("!!(window.nimiqPay || window.nimiq || window._nimiqReady)", true)):
+	if not bool(JavaScriptBridge.eval("window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : !!(window.nimiqPay || window.nimiq || window._nimiqReady)", true)):
 		_nimiq_bridge.do_web_sign_auth()
 		return
 	_pay_connecting = true

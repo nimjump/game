@@ -23,12 +23,23 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"hash"
 	"strconv"
+	"sync"
 	"time"
 )
 
 // appSigningKey — MUST exactly match ApiConfig.gd's APP_SIGNING_KEY.
 const appSigningKey = "nJ9x!kQ7vR2vT8pL0zC5wA1sD4fG6hJ3kM9nB7vX2cQ5wE8rT1yU4iO7pA0sD3fG"
+
+var (
+	appSigningKeyBytes = []byte(appSigningKey)
+	appSigHMACPool     = sync.Pool{
+		New: func() any {
+			return hmac.New(sha256.New, appSigningKeyBytes)
+		},
+	}
+)
 
 // appSigWindow — generous clock-skew tolerance; this is re-signed fresh on
 // every single request (unlike the longer-lived VS watch ticket), so it
@@ -56,22 +67,42 @@ const (
 // this keeps the distinction meaningful rather than something a crafted
 // request could freely claim.
 func VerifyAppSignature(path, tsStr, sigHex string) AppSigResult {
-	if tsStr == "" || sigHex == "" {
+	if tsStr == "" || len(sigHex) != sha256.Size*2 {
 		return AppSigInvalid
 	}
 	ts, err := strconv.ParseInt(tsStr, 10, 64)
 	if err != nil {
 		return AppSigInvalid
 	}
-	mac := hmac.New(sha256.New, []byte(appSigningKey))
-	mac.Write([]byte(path))
-	mac.Write([]byte(":"))
-	mac.Write([]byte(tsStr))
+
+	// Fast stack-allocated hex decode avoids allocating []byte(sigHex) on the heap.
+	var provided [sha256.Size]byte
+	var sigBytes [sha256.Size * 2]byte
+	copy(sigBytes[:], sigHex)
+	if _, err := hex.Decode(provided[:], sigBytes[:]); err != nil {
+		return AppSigInvalid
+	}
+
+	mac := appSigHMACPool.Get().(hash.Hash)
+	mac.Reset()
+	// Stack buffer avoids string->[]byte heap allocations for typical request paths.
+	if total := len(path) + 1 + len(tsStr); total <= 256 {
+		var msgBuf [256]byte
+		n := copy(msgBuf[:], path)
+		msgBuf[n] = ':'
+		n++
+		n += copy(msgBuf[n:], tsStr)
+		_, _ = mac.Write(msgBuf[:n])
+	} else {
+		_, _ = mac.Write([]byte(path))
+		_, _ = mac.Write([]byte{':'})
+		_, _ = mac.Write([]byte(tsStr))
+	}
 	var sumBuf [sha256.Size]byte
 	sum := mac.Sum(sumBuf[:0])
-	var expected [sha256.Size * 2]byte
-	hex.Encode(expected[:], sum)
-	if len(sigHex) != len(expected) || subtle.ConstantTimeCompare(expected[:], []byte(sigHex)) != 1 {
+	appSigHMACPool.Put(mac)
+
+	if subtle.ConstantTimeCompare(sum, provided[:]) != 1 {
 		return AppSigInvalid
 	}
 	now := time.Now().Unix()

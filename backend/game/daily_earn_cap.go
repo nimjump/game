@@ -27,9 +27,11 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	badger "github.com/dgraph-io/badger/v4"
+	"nimjump-backend/models"
 )
 
 const (
@@ -190,45 +192,53 @@ func (s *Store) addDailyCapEarned(playerID string, requestedNIM float64) (float6
 	return actualEarned, nil
 }
 
-// QueueRewardCapped — oyun içi coin ödülü için daily cap uygulayarak QueueReward çağırır.
+// QueueRewardCappedWithReason — tüm ödül kaynakları (in_game_coins, boss_kill,
+// quest_claim, streak, leaderboard) için atomik günlük limit (DailyCapNIM)
+// uygulayarak on-chain ödülü kuyruğa alır.
 //
-// Parametreler:
-//   playerID     — oyuncu ID'si (Nimiq adresi)
-//   requestedNIM — bu oyundan kazanılmak istenen NIM miktarı
-//   coinCount    — log için coin sayısı (0 geçilebilir)
-//
-// Dönüş: gönderilen gerçek miktar (0 ise cap dolmuştu, ödül gönderilmedi)
-func (s *Store) QueueRewardCapped(playerID string, requestedNIM float64, coinCount int) (float64, error) {
-	if requestedNIM <= 0 {
-		return 0, nil
+// Dönüş: (reward, actualNIM, err). Cap tamamen doluysa (nil, 0, nil) döner.
+func (s *Store) QueueRewardCappedWithReason(playerID string, requestedNIM float64, reason string) (*models.PendingReward, float64, error) {
+	if requestedNIM <= 0 || rewardLuna(requestedNIM) <= 0 {
+		return nil, 0, ErrZeroRewardAmount
 	}
 
 	actualNIM, err := s.addDailyCapEarned(playerID, requestedNIM)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	if actualNIM <= 0 {
-		log.Printf("[DAILY_CAP] FULL player=%s requested=%.4f NIM — skipped", playerID[:min8s(playerID)], requestedNIM)
-		return 0, nil
+		log.Printf("[DAILY_CAP] FULL player=%s reason=%s requested=%.4f NIM — skipped",
+			playerID[:min8s(playerID)], reason, requestedNIM)
+		return nil, 0, nil
 	}
 
-	reason := fmt.Sprintf("%s:coins=%d", ReasonInGameCoins, coinCount)
-	_, err = s.QueueReward(playerID, actualNIM, reason)
+	reward, err := s.queueReward(playerID, actualNIM, reason, true)
 	if err != nil {
 		// Kazanım ekledik ama ödül kuyruğa girmedi — geri al
 		_ = s.subtractDailyCapEarned(playerID, actualNIM)
-		return 0, fmt.Errorf("queue_reward: %w", err)
+		return nil, 0, fmt.Errorf("queue_reward: %w", err)
 	}
 
 	if actualNIM < requestedNIM {
-		log.Printf("[DAILY_CAP] CAPPED player=%s requested=%.4f actual=%.4f NIM (cap=%.0f)",
-			playerID[:min8s(playerID)], requestedNIM, actualNIM, s.DailyCapNIM(playerID))
+		log.Printf("[DAILY_CAP] CAPPED player=%s reason=%s requested=%.4f actual=%.4f NIM (cap=%.0f)",
+			playerID[:min8s(playerID)], reason, requestedNIM, actualNIM, s.DailyCapNIM(playerID))
 	} else {
-		log.Printf("[DAILY_CAP] OK player=%s earned=%.4f NIM coins=%d",
-			playerID[:min8s(playerID)], actualNIM, coinCount)
+		log.Printf("[DAILY_CAP] OK player=%s reason=%s earned=%.4f NIM",
+			playerID[:min8s(playerID)], reason, actualNIM)
 	}
 
-	return actualNIM, nil
+	return reward, actualNIM, nil
+}
+
+// QueueRewardCapped — oyun içi coin ödülü için daily cap uygulayarak ödülü kuyruğa alır.
+// Dönüş: gönderilen gerçek miktar (0 ise cap dolmuştu, ödül gönderilmedi).
+func (s *Store) QueueRewardCapped(playerID string, requestedNIM float64, coinCount int) (float64, error) {
+	if requestedNIM <= 0 {
+		return 0, nil
+	}
+	reason := fmt.Sprintf("%s:coins=%d", ReasonInGameCoins, coinCount)
+	_, actualNIM, err := s.QueueRewardCappedWithReason(playerID, requestedNIM, reason)
+	return actualNIM, err
 }
 
 // subtractDailyCapEarned — QueueReward başarısız olursa kazanımı geri alır (rollback).
@@ -255,10 +265,14 @@ func (s *Store) subtractDailyCapEarned(playerID string, nimToSubtract float64) e
 }
 
 // IsReasonCapped — verilen reason string'inin daily cap'e tabi olup olmadığını döner.
-// "in_game_coins" → true, quest/leaderboard → false.
+// Tüm oyun/ödül kaynakları (in_game_coins, boss_kill, quest_claim, streak, leaderboard)
+// günlük limite dahildir; yalnızca VS iade/ping akışları hariçtir.
 func IsReasonCapped(reason string) bool {
-	// "in_game_coins:coins=N" formatını kontrol et
-	return len(reason) >= len(ReasonInGameCoins) && reason[:len(ReasonInGameCoins)] == ReasonInGameCoins
+	return strings.HasPrefix(reason, ReasonInGameCoins) ||
+		strings.HasPrefix(reason, "boss_kill") ||
+		strings.HasPrefix(reason, "quest_claim") ||
+		strings.HasPrefix(reason, ReasonStreak) ||
+		strings.HasPrefix(reason, "leaderboard")
 }
 
 // DailyCapStats — stats endpoint için özet bilgi döner.

@@ -500,7 +500,8 @@ const WebAuthRewardMultiplier = 0.5
 // refund (returning the player's own entry fee) or the cosmetic join-ping
 // notification — use QueueRewardRaw instead, which skips the multiplier.
 func (s *Store) QueueReward(playerID string, amountNIM float64, reason string) (*models.PendingReward, error) {
-	return s.queueReward(playerID, amountNIM, reason, true)
+	reward, _, err := s.QueueRewardCappedWithReason(playerID, amountNIM, reason)
+	return reward, err
 }
 
 // QueueRewardRaw — identical to QueueReward but never applies
@@ -1039,7 +1040,7 @@ func decodeRecipientData(raw any) string {
 
 // nimiqGetTransactionsByAddress fetches recent transactions involving addr.
 func nimiqGetTransactionsByAddress(rpcURL, addr string, maxCount int) ([]map[string]any, error) {
-	result, err := nimiqRPCCall(rpcURL, "getTransactionsByAddress", []any{addr, maxCount})
+	result, err := nimiqRPCCall(rpcURL, "getTransactionsByAddress", []any{addr, maxCount, nil})
 	if err != nil {
 		return nil, err
 	}

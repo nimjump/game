@@ -438,7 +438,8 @@
     window._nimiqData     = null;
 
     window._nimiqInsidePayNow = function() {
-      return !!(window.nimiqPay || window.nimiq || window._nimiqReady);
+      var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+      return !!(window.nimiqPay || window.nimiq || window._nimiqReady || /NimiqPay|Nimiq\s*Pay/i.test(ua));
     };
 
     // The pinned SDK's init only waits for window.nimiq. Observe the

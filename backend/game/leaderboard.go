@@ -758,9 +758,9 @@ func (s *Store) PayWinnersForPeriod(periodType, period string) (int, error) {
 		}
 		if s.CanEarnNIM(w.PlayerID) {
 			reason := fmt.Sprintf("leaderboard:%s:%s:rank%d", periodType, period, w.Rank)
-			if _, rerr := s.QueueReward(w.PlayerID, w.PrizeNIM, reason); rerr == nil {
+			if r, rerr := s.QueueReward(w.PlayerID, w.PrizeNIM, reason); rerr == nil && r != nil {
 				queued++
-			} else {
+			} else if rerr != nil {
 				log.Printf("[LEADERBOARD_PAYOUT] QueueReward failed player=%s period=%s rank=%d: %v",
 					w.PlayerID, period, w.Rank, rerr)
 			}
