@@ -295,8 +295,8 @@ func (s *Store) ClaimStreakReward(playerID, ip string) (StreakClaimResult, error
 		}
 	}
 
-	// Only queue real Nimiq chain payouts for Nimiq Pay mini-app players.
-	if s.IsNimiqPayPlayer(playerID) {
+	// Queue only for a signed wallet, never for a guest.
+	if s.CanEarnNIM(playerID) {
 		onChainNIM := s.ComputeStreakReward(day)
 		if onChainNIM > 0 {
 			reason := fmt.Sprintf("%s:day=%d", ReasonStreak, day)

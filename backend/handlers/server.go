@@ -739,7 +739,7 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 					}
 					if result.QuestCoins > 0 {
 						_, _ = s.Store.AddNIMBalance(playerID, result.QuestCoins)
-						if s.Store.IsNimiqPayPlayer(playerID) {
+						if s.Store.CanEarnNIM(playerID) {
 							coinRate := s.Store.CoinNIMRate()
 							requestedNIM := float64(result.QuestCoins) * coinRate
 							if requestedNIM > 0 {
@@ -756,7 +756,7 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 							if balAdd := int(math.Round(bossTotalNIM)); balAdd > 0 {
 								_, _ = s.Store.AddNIMBalance(playerID, balAdd)
 							}
-							if s.Store.IsNimiqPayPlayer(playerID) {
+							if s.Store.CanEarnNIM(playerID) {
 								if okIP, ierr := s.Store.CheckAndRecordIPRewardEligibility(clientIP, playerID); ierr == nil && okIP {
 									_, _ = s.Store.QueueReward(playerID, bossTotalNIM, fmt.Sprintf("boss_kill:count=%d", clampedBosses))
 								}

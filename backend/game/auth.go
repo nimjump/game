@@ -259,7 +259,7 @@ func (s *Store) VerifyAndLogin(challenge, nimiqAddress, publicKeyHex, signatureH
 	}
 
 	// 4. Save wallet address (upsert)
-	_ = s.RegisterPlayerWallet(playerID, nimiqAddress, authSource)
+	if err := s.RegisterPlayerWallet(playerID, nimiqAddress, authSource); err != nil {return nil,fmt.Errorf("wallet registration: %w",err)}
 
 	// 5. Create session
 	return s.CreateSession(playerID, nimiqAddress, deviceID)

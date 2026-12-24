@@ -111,7 +111,7 @@ func (s *Server) handleQuestClaim(ctx *fasthttp.RequestCtx) {
 	}
 
 	ip := realClientIP(ctx)
-	isNimiqPay := s.Store.IsNimiqPayPlayer(playerID)
+	isNimiqPay := s.Store.CanEarnNIM(playerID)
 	if isNimiqPay {
 		if okIP, ierr := s.Store.CheckAndRecordIPRewardEligibility(ip, playerID); ierr != nil {
 			log.Printf("[QUEST_CLAIM] ip guard error player=%s quest=%s err=%v", playerID[:min8(playerID)], questID, ierr)

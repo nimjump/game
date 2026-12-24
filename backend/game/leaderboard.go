@@ -756,7 +756,7 @@ func (s *Store) PayWinnersForPeriod(periodType, period string) (int, error) {
 		if w.PrizeNIM <= 0 {
 			continue
 		}
-		if s.IsNimiqPayPlayer(w.PlayerID) {
+		if s.CanEarnNIM(w.PlayerID) {
 			reason := fmt.Sprintf("leaderboard:%s:%s:rank%d", periodType, period, w.Rank)
 			if _, rerr := s.QueueReward(w.PlayerID, w.PrizeNIM, reason); rerr == nil {
 				queued++

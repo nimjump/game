@@ -266,7 +266,8 @@ func getEnvFloat(key string, fallback float64) float64 {
 // bind-only endpoint) — in that case the player's previously-known AuthSource
 // (if any) is preserved instead of being wiped back to empty.
 func (s *Store) RegisterPlayerWallet(playerID, nimiqAddress, authSource string) error {
-	src := authSource
+	if strings.HasPrefix(playerID,"NQ") && !nimiqAddressesEqual(playerID,nimiqAddress){return fmt.Errorf("wallet does not match signed identity")}
+ src := authSource
 	if src == "" {
 		if existing, _ := s.GetPlayerWallet(playerID); existing != nil {
 			src = existing.AuthSource
@@ -304,9 +305,14 @@ func (s *Store) GetPlayerWallet(playerID string) (*models.PlayerWallet, error) {
 	return &pw, err
 }
 
-// IsNimiqPayPlayer returns true ONLY when playerID is a Nimiq address AND
-// signed in via the Nimiq Pay mini-app channel. Store / Play Store / App Store /
-// plain-web players operate in virtual Game Coin mode and never trigger on-chain RPC payouts.
+// CanEarnNIM requires a wallet matching the signed identity. Channel
+// multipliers and daily limits remain enforced in the reward queue.
+func(s *Store) CanEarnNIM(playerID string)bool{
+ if !strings.HasPrefix(playerID,"NQ"){return false}
+ pw,err:=s.GetPlayerWallet(playerID)
+ return err==nil&&pw!=nil&&nimiqAddressesEqual(playerID,pw.NimiqAddress)&&(pw.AuthSource==models.AuthSourceWeb||pw.AuthSource==models.AuthSourceNimiqPay)
+}
+
 func (s *Store) IsNimiqPayPlayer(playerID string) bool {
 	if !strings.HasPrefix(playerID, "NQ") {
 		return false
