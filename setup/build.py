@@ -40,7 +40,7 @@ Usage:
   python build.py                 # auto-finds ../export (relative to this script)
   python build.py path/to/folder  # explicit override
 """
-import sys, shutil, pathlib
+import sys, shutil, pathlib, hashlib, re
 
 # urls_config.py sits next to this file. Python normally puts the script's own
 # folder on sys.path automatically, but not under every launcher (`-m`, some
@@ -95,7 +95,22 @@ def split_file(path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     return part1, part2
 
 
-def write_loader_script(export_folder: pathlib.Path, split_filenames: list[str]):
+def compute_build_tag(export_folder: pathlib.Path) -> str:
+    """Computes a short content hash across JS/WASM/PCK files so every deploy
+    cache-busts wasm-loader.js, index.js, and index.wasm.part1/2 together —
+    making browser cache ABI mismatches between index.js and index.wasm impossible."""
+    h = hashlib.sha256()
+    for name in ("index.js", "index.pck", "index.wasm.part1", "index.wasm.part2", "index.wasm"):
+        fp = export_folder / name
+        if fp.is_file():
+            h.update(name.encode("utf-8"))
+            with fp.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+    return h.hexdigest()[:10]
+
+
+def write_loader_script(export_folder: pathlib.Path, split_filenames: list[str], build_tag: str = ""):
     """Writes wasm-loader.js, which patches window.fetch to reassemble
     any wasm file named in split_filenames from its .part1/.part2
     pieces before Godot's engine ever sees it."""
@@ -132,6 +147,8 @@ def write_loader_script(export_folder: pathlib.Path, split_filenames: list[str])
 // engine/loader script (index.js). build.py inserts it as the first
 // <script> tag in <head> for exactly that reason.
 (function () {{
+  var BUILD_TAG = "{build_tag}";
+  if (BUILD_TAG) window.__NJ_BUILD_TAG = BUILD_TAG;
   var SPLIT_FILES = [{names_js}];
   var originalFetch = window.fetch.bind(window);
   var supportsStreamingResponse = (typeof ReadableStream !== "undefined");
@@ -192,9 +209,11 @@ def write_loader_script(export_folder: pathlib.Path, split_filenames: list[str])
       return originalFetch(input, init);
     }}
 
+    var baseUrl = url.split("?")[0];
+    var qs = BUILD_TAG ? ("?v=" + BUILD_TAG) : "";
     return Promise.all([
-      originalFetch(url + ".part1", init),
-      originalFetch(url + ".part2", init),
+      originalFetch(baseUrl + ".part1" + qs, init),
+      originalFetch(baseUrl + ".part2" + qs, init),
     ]).then(function (responses) {{
       var r1 = responses[0], r2 = responses[1];
       if (!r1.ok || !r2.ok) {{
@@ -221,10 +240,10 @@ def write_loader_script(export_folder: pathlib.Path, split_filenames: list[str])
     print(f"  wrote  → {out}")
 
 
-def inject_loader_into_html(export_folder: pathlib.Path):
-    """Inserts <script src="wasm-loader.js"></script> as the first
+def inject_loader_into_html(export_folder: pathlib.Path, build_tag: str = ""):
+    """Inserts <script src="wasm-loader.js?v=..."></script> as the first
     thing in <head>, so it runs before Godot's own loader script.
-    Safe to re-run — won't duplicate the tag."""
+    Safe to re-run — replaces any existing loader tag with the fresh build tag."""
     html_candidates = list(export_folder.glob("*.html"))
     if not html_candidates:
         print("  no .html file found in export folder — couldn't inject loader tag, "
@@ -234,9 +253,13 @@ def inject_loader_into_html(export_folder: pathlib.Path):
     html_path = html_candidates[0]
     text = html_path.read_text(encoding="utf-8")
 
-    tag = f'<script src="{LOADER_FILENAME}"></script>'
-    if tag in text:
-        print(f"  {html_path.name} already has the loader tag, skipping injection")
+    suffix = f"?v={build_tag}" if build_tag else ""
+    tag = f'<script src="{LOADER_FILENAME}{suffix}"></script>'
+    existing_re = re.compile(r'<script\s+src="' + re.escape(LOADER_FILENAME) + r'(?:\?[^"]*)?"\s*></script>')
+    if existing_re.search(text):
+        text = existing_re.sub(tag, text, count=1)
+        html_path.write_text(text, encoding="utf-8")
+        print(f"  updated {tag} in {html_path.name}")
         return
 
     if "<head>" in text:
@@ -454,9 +477,10 @@ def main():
         print()
 
     if split_filenames:
-        print("Writing wasm-loader.js and wiring it into index.html:\n")
-        write_loader_script(folder, split_filenames)
-        inject_loader_into_html(folder)
+        build_tag = compute_build_tag(folder)
+        print(f"Writing wasm-loader.js (build tag={build_tag}) and wiring it into index.html:\n")
+        write_loader_script(folder, split_filenames, build_tag)
+        inject_loader_into_html(folder, build_tag)
         print()
     else:
         print("No files needed splitting — skipping wasm-loader.js.\n")

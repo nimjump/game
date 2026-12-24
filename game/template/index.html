@@ -1751,10 +1751,20 @@
 <script data-cfasync="false">
 (function() {
   var DEV = window._DEV;
-  var gameUrl = "$GODOT_URL";
+  var _rawGameUrl = "$GODOT_URL";
+  var _buildTag = window.__NJ_BUILD_TAG || "";
+  if (!_buildTag) {
+    try {
+      var _cfgSizes = ($GODOT_CONFIG).fileSizes || {};
+      _buildTag = String(_cfgSizes["index.wasm"] || 0) + "_" + String(_cfgSizes["index.pck"] || 0);
+    } catch (_e) {
+      _buildTag = String(Date.now());
+    }
+  }
+  var gameUrl = _rawGameUrl + (_rawGameUrl.indexOf("?") === -1 ? "?v=" : "&v=") + encodeURIComponent(_buildTag);
   if (DEV) window._earlyLog("⏳ Downloading game.js…");
 
-  fetch(gameUrl)
+  fetch(gameUrl, { cache: "no-store" })
     .then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); })
     .then(function(code) {
       // Bypass Safari v15.2 check injected by Emscripten.
