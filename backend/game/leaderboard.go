@@ -389,13 +389,24 @@ func (s *Store) getRankedLeaderboardSummaries(periodType, period string) []Sessi
 	return entries
 }
 
-func (s *Store) batchNicknames(playerIDs []string) map[string]string {
-	out := make(map[string]string, len(playerIDs))
-	if len(playerIDs) == 0 {
+func (s *Store) batchNicknames(page []SessionSummary, self string) map[string]string {
+	n := len(page)
+	if self != "" {
+		n++
+	}
+	out := make(map[string]string, n)
+	if n == 0 {
 		return out
 	}
 	_ = s.db.View(func(txn *badger.Txn) error {
-		for _, pid := range playerIDs {
+		for i := 0; i < n; i++ {
+			pid := self
+			if i < len(page) {
+				pid = page[i].PlayerID
+				if pid == "" {
+					pid = page[i].SessionID
+				}
+			}
 			if pid == "" {
 				continue
 			}
@@ -465,23 +476,11 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 		paged = paged[:limit]
 	}
 
-	pidSet := make([]string, 0, len(paged)+1)
-	for i := range paged {
-		e := &paged[i]
-		pid := e.PlayerID
-		if pid == "" {
-			pid = e.SessionID
-		}
-		pidSet = append(pidSet, pid)
-	}
+	var self string
 	if selfIdx >= 0 {
-		pid := entries[selfIdx].PlayerID
-		if pid == "" {
-			pid = entries[selfIdx].SessionID
-		}
-		pidSet = append(pidSet, pid)
+		self = selfPlayerID
 	}
-	nickMap := s.batchNicknames(pidSet)
+	nickMap := s.batchNicknames(paged, self)
 
 	resolveNick := func(pid, fallbackNick string) string {
 		if n := nickMap[pid]; n != "" {
