@@ -2063,7 +2063,21 @@ func _on_auth_failed(reason: String) -> void:
 	# `_nimiq_bridge.nimiq_address` is a dynamic/Variant member access and
 	# the static analyzer can't infer a type from the `and` expression.
 	var _has_wallet: bool = is_instance_valid(_nimiq_bridge) and str(_nimiq_bridge.get("nimiq_address")) != ""
-	var _no_wallet_reason: bool = reason == "no_provider" or reason == "user_rejected"
+	var _rl: String = reason.to_lower()
+	var _no_wallet_reason: bool = (
+		reason == "no_provider"
+		or reason == "user_rejected"
+		or reason == "popup_blocked"
+		or reason == "popup_closed"
+		or reason == "sign_timeout"
+		or reason == "timeout"
+		or _rl.contains("cancel")
+		or _rl.contains("reject")
+		or _rl.contains("closed")
+		or _rl.contains("denied")
+		or _rl.contains("abort")
+		or _rl.contains("dismiss")
+	)
 	if not _started and _play_waiting_for_auth and _has_wallet and not _no_wallet_reason and not _auth_failed_retry_done:
 		print("[MAIN] auth failed (%s) with wallet connected — retrying sign-in once before falling back" % reason)
 		_auth_failed_retry_done = true
@@ -7190,12 +7204,12 @@ func _ensure_wallet_then_sign() -> void:
 		return
 	_pay_connecting = true
 	# Join the startup account request instead of opening a second picker.
-	for step in 100:
+	for step in 30:
 		if bool(JavaScriptBridge.eval("!!window.nimiq", true)): break
 		await get_tree().create_timer(0.1).timeout
 	if not bool(JavaScriptBridge.eval("!!window._nimiqAddress", true)):
 		JavaScriptBridge.eval("window._njConnectPay && window._njConnectPay(); void 0", true)
-		for step in 600:
+		for step in 250:
 			if bool(JavaScriptBridge.eval("!!window._nimiqAddress || !window._njPayPending", true)): break
 			await get_tree().create_timer(0.1).timeout
 	_pay_connecting = false

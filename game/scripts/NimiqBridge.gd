@@ -374,6 +374,10 @@ func _try_restore_session() -> void:
 ## lock never gets stuck "true" after an error.
 func _fail_sign_auth(reason: String) -> void:
 	_signing_in_progress = false
+	# Re-prepare a fresh single-use Hub challenge in the background so the
+	# next Play/Connect tap can open Hub synchronously inside the click gesture.
+	if OS.has_feature("web") and not auth_verified:
+		call_deferred("_prepare_hub_challenge")
 	auth_failed.emit(reason)
 
 
@@ -393,7 +397,7 @@ var _sign_generation := 0
 func _arm_signing_watchdog() -> void:
 	_sign_generation += 1
 	var generation := _sign_generation
-	var t := get_tree().create_timer(115.0)
+	var t := get_tree().create_timer(65.0)
 	t.timeout.connect(func():
 		if generation == _sign_generation and _signing_in_progress:
 			push_warning("[NimiqBridge] _signing_in_progress watchdog fired — force-clearing stuck lock")
@@ -521,7 +525,7 @@ func _hub_sign_and_verify(challenge: String) -> void:
 	if not OS.has_feature("web"): return
 
 	print("[NimiqBridge] waiting for hub sign result...")
-	var sd := await NimiqJS.request_hub_sign(challenge, 90.0)
+	var sd := await NimiqJS.request_hub_sign(challenge, 45.0)
 	print("[NimiqBridge] hub sign result ok=%s" % str(sd.get("ok", false)))
 	auth_attempted = true
 

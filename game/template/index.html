@@ -612,92 +612,140 @@
     // NOTE: unlike the mini-app SDK path, Hub API's signMessage() returns the
     // signer's address directly in the SAME popup interaction — no separate
     // "connect"/"listAccounts" round trip needed first.
-    function _finishHubSign(promise) {
-      promise.then(function(result) {
-        var pubHex = _bytesToHex(result.signerPublicKey);
-        var sigHex = _bytesToHex(result.signature);
-        document.body.dataset.nimiqHubSign = JSON.stringify({
-          ok: true, address: result.signer, publicKey: pubHex, signature: sigHex
+    var _hubSignSeq = 0;
+    function _runHubWithPopupWatch(datasetKey, tag, invokeFn, onResult) {
+      var seq = ++_hubSignSeq;
+      var settled = false;
+      var pollId = null;
+      var graceId = null;
+
+      function settle(payload) {
+        if (settled || seq !== _hubSignSeq) return;
+        settled = true;
+        if (pollId) { clearInterval(pollId); pollId = null; }
+        if (graceId) { clearTimeout(graceId); graceId = null; }
+        document.body.dataset[datasetKey] = JSON.stringify(payload);
+      }
+
+      function attachPromise(p) {
+        Promise.resolve(p).then(function(result) {
+          onResult(result, settle);
+        }).catch(function(err) {
+          var msg = (err && err.message) ? err.message : String(err || 'user_rejected');
+          console.warn('[' + tag + '] failed:', err, msg);
+          settle({ ok: false, err: msg });
         });
-        console.log('[HubSign] ok addr=' + result.signer);
-      }).catch(function(err) {
-        var msg = (err && err.message) ? err.message : String(err);
-        console.warn('[HubSign] failed:', err, msg);
-        document.body.dataset.nimiqHubSign = JSON.stringify({ ok: false, err: msg });
-      });
+      }
+
+      // Capture the popup handle opened synchronously by HubApi so closing the
+      // popup window (even before Hub finishes booting or if postMessage is
+      // dropped) immediately unblocks the game instead of hanging until timeout.
+      var capturedPopup = undefined;
+      var origOpen = window.open;
+      var openHooked = false;
+      try {
+        window.open = function() {
+          var win = origOpen.apply(window, arguments);
+          capturedPopup = win;
+          return win;
+        };
+        openHooked = true;
+        var promise = invokeFn();
+        window.open = origOpen;
+        openHooked = false;
+
+        if (capturedPopup === null) {
+          console.warn('[' + tag + '] popup blocked by browser');
+          settle({ ok: false, err: 'popup_blocked' });
+          return;
+        }
+
+        attachPromise(promise);
+
+        if (capturedPopup && typeof capturedPopup.closed !== 'undefined') {
+          pollId = setInterval(function() {
+            if (settled || seq !== _hubSignSeq) {
+              clearInterval(pollId); pollId = null;
+              return;
+            }
+            var isClosed = false;
+            try { isClosed = !!capturedPopup.closed; } catch(e) { isClosed = true; }
+            if (isClosed) {
+              clearInterval(pollId); pollId = null;
+              // Brief grace window for Hub's final postMessage to resolve if
+              // the user approved right before the popup auto-closed.
+              graceId = setTimeout(function() {
+                if (!settled && seq === _hubSignSeq) {
+                  console.warn('[' + tag + '] popup closed without response — treating as user_rejected');
+                  settle({ ok: false, err: 'user_rejected' });
+                }
+              }, 1200);
+            }
+          }, 250);
+        }
+      } catch(err) {
+        if (openHooked) window.open = origOpen;
+        var msg = (err && err.message) ? err.message : String(err || 'hub_invoke_error');
+        console.warn('[' + tag + '] sync error:', err, msg);
+        settle({ ok: false, err: msg });
+      }
     }
-    // DIAGNOSTIC (deliberately NOT gated behind `if (DEV)` — this is the one
-    // thing we actually need to see in a real player's console to tell
-    // whether a given build/deploy is even running this fix at all, vs an
-    // older cached build, vs the fix running but hub.nimiq.com still
-    // rejecting for some other reason). Safe to remove once this is
-    // confirmed working across a few real tests.
-    console.log('[HubSign] script loaded, build tag=eager-preload-v1');
+
+    // DIAGNOSTIC tag
+    console.log('[HubSign] script loaded, build tag=eager-preload-v2-popupwatch');
 
     window._nimiqHubSign = function(message) {
       document.body.dataset.nimiqHubSign = '';
-      // FAST PATH (the normal case — see this file's top-of-block doc
-      // comment): the eager preload below has almost certainly already
-      // resolved window._HubApiCtor by the time a real Play/Connect tap can
-      // happen, so call signMessage() (and therefore window.open())
-      // IMMEDIATELY here, with zero .then()/microtask hop, so it runs
-      // inside this click handler's own synchronous call stack.
+      var onSignOk = function(result, settle) {
+        var pubHex = _bytesToHex(result.signerPublicKey);
+        var sigHex = _bytesToHex(result.signature);
+        console.log('[HubSign] ok addr=' + result.signer);
+        settle({ ok: true, address: result.signer, publicKey: pubHex, signature: sigHex });
+      };
       if (window._HubApiCtor) {
         console.log('[HubSign] FAST PATH — calling signMessage synchronously');
-        _finishHubSign(_getHubApi(window._HubApiCtor).signMessage({ appName: 'NimJump', message: message }));
+        _runHubWithPopupWatch('nimiqHubSign', 'HubSign', function() {
+          return _getHubApi(window._HubApiCtor).signMessage({ appName: 'NimJump', message: message });
+        }, onSignOk);
         return;
       }
-      // SLOW-NETWORK FALLBACK ONLY: module genuinely isn't ready yet. This
-      // still risks the popup-blocking/handshake issue the eager preload
-      // exists to avoid, but it's strictly better than never attempting at
-      // all, and should be rare in practice.
-      console.warn('[HubSign] SLOW PATH — _HubApiCtor not ready yet at click time, falling back to async load (popup may be blocked)');
-      _finishHubSign(_loadHubApi().then(function(HubApiCtor) {
-        return _getHubApi(HubApiCtor).signMessage({ appName: 'NimJump', message: message });
-      }));
+      console.warn('[HubSign] SLOW PATH — _HubApiCtor not ready yet at click time, falling back to async load');
+      _loadHubApi().then(function(HubApiCtor) {
+        _runHubWithPopupWatch('nimiqHubSign', 'HubSign', function() {
+          return _getHubApi(HubApiCtor).signMessage({ appName: 'NimJump', message: message });
+        }, onSignOk);
+      }).catch(function(err) {
+        var msg = (err && err.message) ? err.message : String(err || 'hub_api_load_failed');
+        document.body.dataset.nimiqHubSign = JSON.stringify({ ok: false, err: msg });
+      });
     };
 
-    // ── WEB PAYMENT via Hub API checkout ────────────────────────────────────
-    // Counterpart to _nimiqHubSign for PAYMENTS (VS room entry fee, cosmetics).
-    // Inside Nimiq Pay, NimiqJS.start_payment() uses the mini-app SDK's
-    // window.nimiq.sendBasicTransactionWithData(). On a plain web browser there
-    // is no window.nimiq provider (that's the "payment failed: no_provider"
-    // error), so payments must go through the Hub API's checkout() popup — the
-    // same channel web sign-in uses. checkout() opens the Hub popup, the user
-    // confirms, Hub broadcasts the NIM transaction to the network, and returns
-    // a SignedTransaction whose hash the backend then verifies on-chain
-    // (getTransactionByHash — see backend/game/vsroom.go). Result is written to
-    // document.body.dataset.nimiqPay in the SAME {ok,tx}/{ok,err} shape the
-    // native path uses, so NimiqJS.await_payment() needs no changes.
-    // MUST be called synchronously from a real user gesture (the "Pay" button's
-    // pressed handler) for the popup not to be blocked — same as _nimiqHubSign.
-    function _finishHubCheckout(promise) {
-      promise.then(function(result) {
-        // Hub's SignedTransaction exposes the on-chain tx hash as .hash; guard
-        // across Hub versions with a couple of fallbacks just in case.
-        var hash = (result && (result.hash || result.transactionHash
-          || (result.raw && result.raw.hash))) || '';
-        document.body.dataset.nimiqPay = JSON.stringify({ ok: true, tx: String(hash) });
-        console.log('[HubCheckout] ok tx=' + hash);
-      }).catch(function(err) {
-        var msg = (err && err.message) ? err.message : String(err);
-        console.warn('[HubCheckout] failed:', err, msg);
-        document.body.dataset.nimiqPay = JSON.stringify({ ok: false, err: msg });
-      });
-    }
     window._nimiqHubCheckout = function(recipient, valueLuna, extraData) {
       document.body.dataset.nimiqPay = '';
       var req = { appName: 'NimJump', recipient: recipient, value: valueLuna };
-      if (extraData) req.extraData = extraData;  // the "vs:<room>:<c|o>" memo tag
+      if (extraData) req.extraData = extraData;
+      var onPayOk = function(result, settle) {
+        var hash = (result && (result.hash || result.transactionHash
+          || (result.raw && result.raw.hash))) || '';
+        console.log('[HubCheckout] ok tx=' + hash);
+        settle({ ok: true, tx: String(hash) });
+      };
       if (window._HubApiCtor) {
         console.log('[HubCheckout] FAST PATH — calling checkout synchronously');
-        _finishHubCheckout(_getHubApi(window._HubApiCtor).checkout(req));
+        _runHubWithPopupWatch('nimiqPay', 'HubCheckout', function() {
+          return _getHubApi(window._HubApiCtor).checkout(req);
+        }, onPayOk);
         return;
       }
-      console.warn('[HubCheckout] SLOW PATH — _HubApiCtor not ready yet at click time, falling back to async load (popup may be blocked)');
-      _finishHubCheckout(_loadHubApi().then(function(HubApiCtor) {
-        return _getHubApi(HubApiCtor).checkout(req);
-      }));
+      console.warn('[HubCheckout] SLOW PATH — _HubApiCtor not ready yet at click time, falling back to async load');
+      _loadHubApi().then(function(HubApiCtor) {
+        _runHubWithPopupWatch('nimiqPay', 'HubCheckout', function() {
+          return _getHubApi(HubApiCtor).checkout(req);
+        }, onPayOk);
+      }).catch(function(err) {
+        var msg = (err && err.message) ? err.message : String(err || 'hub_api_load_failed');
+        document.body.dataset.nimiqPay = JSON.stringify({ ok: false, err: msg });
+      });
     };
 
     // Eager preload — see this script block's top-of-file doc comment.

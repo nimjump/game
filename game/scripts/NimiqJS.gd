@@ -185,7 +185,7 @@ func start_hub_sign(challenge: String) -> void:
 ## Waits for start_hub_sign() result. timeout_sec: enough time for the user to
 ## pick an account and approve in the Hub API popup.
 ## Returns: {ok:true, address, publicKey, signature} or {ok:false, err}
-func await_hub_sign(timeout_sec: float = 90.0) -> Dictionary:
+func await_hub_sign(timeout_sec: float = 45.0) -> Dictionary:
 	var steps := int(timeout_sec * 10)
 	var j := JSON.new()
 	for _i in steps:
@@ -204,7 +204,7 @@ func await_hub_sign(timeout_sec: float = 90.0) -> Dictionary:
 
 ## Shortcut: request + wait (coroutine).
 ## Returns: {ok:true, address, publicKey, signature} or {ok:false, err}
-func request_hub_sign(challenge: String, timeout_sec: float = 90.0) -> Dictionary:
+func request_hub_sign(challenge: String, timeout_sec: float = 45.0) -> Dictionary:
 	start_hub_sign(challenge)
 	return await await_hub_sign(timeout_sec)
 
