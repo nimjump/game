@@ -210,7 +210,7 @@ func (s *Store) SetDeveloperMode(enabled bool) error {
 	return nil
 }
 
-func key(id string) []byte     { return []byte("s:" + id) }
+func key(id string) []byte      { return []byte("s:" + id) }
 func seedKey(seed int64) []byte { return []byte(fmt.Sprintf("seed:%d", seed)) }
 
 const keyPlayerRegistryPfx = "preg:"
@@ -525,12 +525,16 @@ type SessionSummary struct {
 func (s *Store) ListSummaries(onlyFlagged bool, limit int) []SessionSummary {
 	out := []SessionSummary{}
 	_ = s.db.View(func(txn *badger.Txn) error {
-		it := txn.NewIterator(badger.DefaultIteratorOptions)
-		defer it.Close()
 		pfx := []byte("s:")
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = pfx
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		var sum SessionSummary
 		for it.Seek(pfx); it.ValidForPrefix(pfx); it.Next() {
 			_ = it.Item().Value(func(v []byte) error {
-				var sum SessionSummary
+				sum = SessionSummary{}
 				if err := json.Unmarshal(v, &sum); err != nil {
 					return nil
 				}
