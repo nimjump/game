@@ -566,9 +566,12 @@ func (s *Store) ListSummaries(onlyFlagged bool, limit int) []SessionSummary {
 func (s *Store) List(onlyFlagged bool, limit int) []models.Session {
 	out := []models.Session{}
 	_ = s.db.View(func(txn *badger.Txn) error {
-		it := txn.NewIterator(badger.DefaultIteratorOptions)
-		defer it.Close()
 		pfx := []byte("s:")
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = pfx
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
 		for it.Seek(pfx); it.ValidForPrefix(pfx); it.Next() {
 			_ = it.Item().Value(func(v []byte) error {
 				var sess models.Session
@@ -630,9 +633,12 @@ func (s *Store) Delete(sessionID string) error {
 func (s *Store) ClearAllReplayLogs() (int, error) {
 	var ids []string
 	err := s.db.View(func(txn *badger.Txn) error {
-		it := txn.NewIterator(badger.DefaultIteratorOptions)
-		defer it.Close()
 		pfx := []byte("s:")
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = pfx
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
 		for it.Seek(pfx); it.ValidForPrefix(pfx); it.Next() {
 			_ = it.Item().Value(func(v []byte) error {
 				var sum SessionSummary

@@ -399,6 +399,9 @@ func (s *Store) batchNicknames(page []SessionSummary, self string) map[string]st
 		return out
 	}
 	_ = s.db.View(func(txn *badger.Txn) error {
+		// This read-only transaction consumes each lookup before the next key.
+		key := make([]byte, len(keyNicknamePfx), len(keyNicknamePfx)+64)
+		copy(key, keyNicknamePfx)
 		for i := 0; i < n; i++ {
 			pid := self
 			if i < len(page) {
@@ -413,7 +416,8 @@ func (s *Store) batchNicknames(page []SessionSummary, self string) map[string]st
 			if _, seen := out[pid]; seen {
 				continue
 			}
-			item, err := txn.Get([]byte(keyNicknamePfx + pid))
+			key = append(key[:len(keyNicknamePfx)], pid...)
+			item, err := txn.Get(key)
 			if err != nil {
 				out[pid] = ""
 				continue
