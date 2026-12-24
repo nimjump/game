@@ -54,6 +54,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -75,6 +76,7 @@ type workerJob struct {
 type godotWorker struct {
 	mu       sync.Mutex
 	cmd      *exec.Cmd
+	doneCh   chan struct{}
 	crashDir string
 	id       int
 	alive    bool
@@ -91,6 +93,12 @@ type workerPool struct {
 	jobDir         string // dir for job/result files
 	workersStarted bool
 	wakeCh         chan struct{}
+	idleTimeout    time.Duration
+
+	// Optional test hooks; nil in production (defaults to startProcess/runJob/killWorker).
+	startFn  func(w *godotWorker) error
+	runJobFn func(w *godotWorker, jobMsg workerPoolJob, jobNum int) (*GodotReplayResult, error)
+	stopFn   func(w *godotWorker)
 }
 
 type workerPoolJob struct {
@@ -195,6 +203,38 @@ func workerCount() int {
 	return 2
 }
 
+const defaultReplayWorkerIdleSec = 60
+
+// replayWorkerIdleTimeout returns how long an idle Godot worker stays warm
+// after completing its last job before gracefully shutting down to free RAM.
+// Controlled by REPLAY_WORKER_IDLE_SEC (default 60s; <= 0 disables idle shutdown).
+func replayWorkerIdleTimeout() time.Duration {
+	if env := os.Getenv("REPLAY_WORKER_IDLE_SEC"); env != "" {
+		if sec, err := strconv.Atoi(env); err == nil {
+			if sec <= 0 {
+				return 0
+			}
+			return time.Duration(sec) * time.Second
+		}
+	}
+	return defaultReplayWorkerIdleSec * time.Second
+}
+
+func newWorkerPool(size int, jobDir string, idleTimeout time.Duration) *workerPool {
+	p := &workerPool{
+		size:        size,
+		jobCh:       make(chan workerPoolJob, size*8),
+		jobDir:      jobDir,
+		wakeCh:      make(chan struct{}),
+		idleTimeout: idleTimeout,
+	}
+	p.workers = make([]*godotWorker, size)
+	for i := 0; i < size; i++ {
+		p.workers[i] = &godotWorker{id: i + 1}
+	}
+	return p
+}
+
 func (p *workerPool) startWorkersLocked() {
 	if p.workersStarted {
 		return
@@ -220,26 +260,20 @@ func (p *workerPool) wakeWorkersLocked() {
 	p.wakeCh = make(chan struct{})
 }
 
-// GetWorkerPool — singleton, ilk çağrıda başlatılır (main.go'dan warmup çağrısı yapılıyor)
+// GetWorkerPool — singleton, ilk çağrıda başlatılır (lazy-start: Godot process
+// ilk replay job gelene kadar başlatılmaz, idle_timeout sonrası kapatılır).
 func GetWorkerPool() *workerPool {
 	_poolOnce.Do(func() {
 		jobDir := jobDirFromEnv()
 		size := workerCount()
-		p := &workerPool{
-			size:   size,
-			jobCh:  make(chan workerPoolJob, size*8),
-			jobDir: jobDir,
-			wakeCh: make(chan struct{}),
-		}
-		p.workers = make([]*godotWorker, size)
-		for i := 0; i < size; i++ {
-			p.workers[i] = &godotWorker{id: i + 1}
-		}
+		idleTimeout := replayWorkerIdleTimeout()
+		p := newWorkerPool(size, jobDir, idleTimeout)
 		if godotBinary() != "" {
 			p.mu.Lock()
 			p.startWorkersLocked()
 			p.mu.Unlock()
-			log.Printf("[WORKER_POOL] started size=%d job_dir=%s", size, jobDir)
+			log.Printf("[WORKER_POOL] lazy pool ready size=%d idle_timeout=%s job_dir=%s (Godot spawns on demand)",
+				size, idleTimeout, jobDir)
 		} else {
 			log.Printf("[WORKER_POOL] standby size=%d job_dir=%s — headless godot binary not configured", size, jobDir)
 		}
@@ -398,41 +432,108 @@ func WorkerPoolStatus() map[string]interface{} {
 		w.mu.Unlock()
 	}
 	return map[string]interface{}{
-		"size":      p.size,
-		"queue_len": len(p.jobCh),
-		"queue_cap": cap(p.jobCh),
-		"workers":   workers,
+		"size":             p.size,
+		"queue_len":        len(p.jobCh),
+		"queue_cap":        cap(p.jobCh),
+		"lazy":             true,
+		"idle_timeout_sec": int(p.idleTimeout.Seconds()),
+		"workers":          workers,
 	}
 }
 
 // ── Worker lifecycle ───────────────────────────────────────────────────────────
 
-// runWorker — her worker için goroutine: başlat, işle, crash'te restart
+func (p *workerPool) startWorkerProcess(w *godotWorker) error {
+	if p.startFn != nil {
+		return p.startFn(w)
+	}
+	return p.startProcess(w)
+}
+
+func (p *workerPool) execWorkerJob(w *godotWorker, jobMsg workerPoolJob, jobNum int) (*GodotReplayResult, error) {
+	if p.runJobFn != nil {
+		return p.runJobFn(w, jobMsg, jobNum)
+	}
+	return p.runJob(w, jobMsg, jobNum)
+}
+
+func (p *workerPool) stopWorkerProcess(w *godotWorker) {
+	if p.stopFn != nil {
+		p.stopFn(w)
+		return
+	}
+	p.killWorker(w)
+}
+
+// nextValidJob blocks waiting for a non-cancelled, non-stale job from jobCh.
+// Returns (zero, false) if jobCh is closed.
+func (p *workerPool) nextValidJob(w *godotWorker) (workerPoolJob, bool) {
+	for jobMsg := range p.jobCh {
+		queueWait := time.Since(jobMsg.submittedAt)
+		if jobMsg.cancelled != nil && jobMsg.cancelled.Load() {
+			log.Printf("[WORKER#%d] %s SKIPPED (lazy standby) — caller already gave up (queue_wait=%.1fs)",
+				w.id, jobMsg.jobID, queueWait.Seconds())
+			continue
+		}
+		if jobMsg.timeoutSec > 0 && queueWait > time.Duration(jobMsg.timeoutSec)*time.Second {
+			log.Printf("[WORKER#%d] %s SKIPPED (lazy standby) — queue_wait=%.1fs exceeded caller timeout=%ds (stale job)",
+				w.id, jobMsg.jobID, queueWait.Seconds(), jobMsg.timeoutSec)
+			continue
+		}
+		return jobMsg, true
+	}
+	return workerPoolJob{}, false
+}
+
+// runWorker — lazy-start + idle-shutdown lifecycle for each worker goroutine:
+// waits for an actual replay job before spawning Godot, keeps the process warm
+// while jobs arrive, and gracefully stops it after idleTimeout so idle RAM stays minimal.
 func (p *workerPool) runWorker(w *godotWorker) {
 	for {
-		if err := p.startProcess(w); err != nil {
+		firstJob, ok := p.nextValidJob(w)
+		if !ok {
+			return
+		}
+
+		if err := p.startWorkerProcess(w); err != nil {
 			if errors.Is(err, errGodotBinaryNotFound) {
-				// Stay quietly in standby until RestartAllWorkers wakes us after
-				// an operator installs/uploads a replay binary.
+				select {
+				case firstJob.result <- workerPoolResult{err: err}:
+				default:
+				}
 				p.waitForWake()
 				continue
 			}
-			log.Printf("[WORKER#%d] start failed: %v — retry in 5s", w.id, err)
-			time.Sleep(5 * time.Second)
+			log.Printf("[WORKER#%d] lazy start failed: %v", w.id, err)
+			select {
+			case firstJob.result <- workerPoolResult{err: err}:
+			default:
+			}
+			time.Sleep(2 * time.Second)
 			continue
 		}
-		p.processJobs(w)
-		log.Printf("[WORKER#%d] exited after %d jobs — restarting in 2s", w.id, w.jobs)
+
+		idleStopped := p.processJobs(w, firstJob)
+
 		w.mu.Lock()
+		jobsDone := w.jobs
 		oldCrashDir := w.crashDir
 		w.crashDir = ""
+		w.cmd = nil
+		w.doneCh = nil
 		w.jobs = 0
 		w.alive = false
 		w.mu.Unlock()
 		if oldCrashDir != "" {
 			_ = os.RemoveAll(oldCrashDir)
 		}
-		time.Sleep(2 * time.Second)
+		if idleStopped {
+			log.Printf("[WORKER#%d] idle timeout (%s) after %d jobs — stopped Godot, back to lazy standby",
+				w.id, p.idleTimeout, jobsDone)
+		} else {
+			log.Printf("[WORKER#%d] exited after %d jobs — back to lazy standby", w.id, jobsDone)
+			time.Sleep(1 * time.Second)
+		}
 	}
 }
 
@@ -492,11 +593,17 @@ func (p *workerPool) startProcess(w *godotWorker) error {
 		return fmt.Errorf("cmd.Start: %w", err)
 	}
 
-	// process bitince yazma ucunu kapat → scanner EOF görür
-	go func() { cmd.Wait(); pw.Close() }()
+	// process bitince yazma ucunu kapat → scanner EOF görür, doneCh kapanır
+	doneCh := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		pw.Close()
+		close(doneCh)
+	}()
 
 	w.mu.Lock()
 	w.cmd = cmd
+	w.doneCh = doneCh
 	w.born = time.Now()
 	w.alive = false
 	w.mu.Unlock()
@@ -540,33 +647,70 @@ func (p *workerPool) startProcess(w *godotWorker) error {
 	return nil
 }
 
-// processJobs — worker hazır, job kanalından iş al
-func (p *workerPool) processJobs(w *godotWorker) {
-	for jobMsg := range p.jobCh {
+// processJobs — handles the initial job that woke the worker, then stays warm
+// processing subsequent jobs until idleTimeout elapses, an error occurs, or
+// the 500-job ceiling is reached. Returns true if stopped due to idle timeout.
+func (p *workerPool) processJobs(w *godotWorker, firstJob workerPoolJob) bool {
+	var idleTimer *time.Timer
+	var idleCh <-chan time.Time
+	if p.idleTimeout > 0 {
+		idleTimer = time.NewTimer(p.idleTimeout)
+		defer idleTimer.Stop()
+		idleCh = idleTimer.C
+	}
+
+	resetIdle := func() {
+		if idleTimer == nil {
+			return
+		}
+		if !idleTimer.Stop() {
+			select {
+			case <-idleTimer.C:
+			default:
+			}
+		}
+		idleTimer.Reset(p.idleTimeout)
+	}
+
+	haveJob := true
+	jobMsg := firstJob
+
+	for {
+		if !haveJob {
+			select {
+			case next, ok := <-p.jobCh:
+				if !ok {
+					p.stopWorkerProcess(w)
+					return false
+				}
+				jobMsg = next
+			case <-idleCh:
+				p.stopWorkerProcess(w)
+				return true
+			}
+		}
+		haveJob = false
+
 		// ── FIX: caller zaten pes etmiş mi? ──────────────────────────────────
-		// Job kuyrukta timeoutSec'ten uzun süre bekleyip caller'ın select'i
-		// zaten timeout ile dönmüşse, bu işi Godot'a hiç yazmadan atla.
-		// Bu, worker'ı anında boşaltır ve sıradaki canlı job'a geçmesini sağlar
-		// — orphan job'ların worker'ı bloke etmesini önler.
 		queueWait := time.Since(jobMsg.submittedAt)
-		if jobMsg.cancelled.Load() {
+		if jobMsg.cancelled != nil && jobMsg.cancelled.Load() {
 			log.Printf("[WORKER#%d] %s SKIPPED — caller already gave up (queue_wait=%.1fs)",
 				w.id, jobMsg.jobID, queueWait.Seconds())
+			resetIdle()
 			continue
 		}
-		if queueWait > time.Duration(jobMsg.timeoutSec)*time.Second {
-			// cancelled flag henüz set edilmemiş olabilir (race) ama mantıken
-			// caller artık beklemiyor — yine de atla, sonucu kimse okumayacak.
+		if jobMsg.timeoutSec > 0 && queueWait > time.Duration(jobMsg.timeoutSec)*time.Second {
 			log.Printf("[WORKER#%d] %s SKIPPED — queue_wait=%.1fs exceeded caller timeout=%ds (stale job)",
 				w.id, jobMsg.jobID, queueWait.Seconds(), jobMsg.timeoutSec)
+			resetIdle()
 			continue
 		}
 
 		w.mu.Lock()
 		if !w.alive {
 			w.mu.Unlock()
-			go func() { p.jobCh <- jobMsg }() // işi geri koy
-			return
+			go func(j workerPoolJob) { p.jobCh <- j }(jobMsg) // işi geri koy
+			return false
 		}
 		w.lastJob = time.Now()
 		w.jobs++
@@ -575,16 +719,6 @@ func (p *workerPool) processJobs(w *godotWorker) {
 
 		log.Printf("[WORKER#%d] %s START job#%d queue_wait=%.1fs", w.id, jobMsg.jobID, jobNum, queueWait.Seconds())
 
-		// BUG FIX: runJob processes untrusted client-submitted replay data
-		// (base64 replay log, seed, char index) end-to-end through a
-		// subprocess pipe — a malformed/adversarial payload triggering an
-		// unexpected panic here (bad index, nil deref, etc.) used to kill
-		// this entire `for jobMsg := range p.jobCh` loop with no recovery,
-		// silently removing one worker from the pool forever (or stalling
-		// the whole replay-verification pipeline if it happened to all of
-		// them). Recovering and converting the panic into a plain error
-		// routes it through the EXISTING "kill worker, return, supervisor
-		// restarts" error path below instead of an uncaught crash.
 		execStart := time.Now()
 		var res *GodotReplayResult
 		var err error
@@ -594,27 +728,26 @@ func (p *workerPool) processJobs(w *godotWorker) {
 					err = fmt.Errorf("runJob panic: %v", r)
 				}
 			}()
-			res, err = p.runJob(w, jobMsg, jobNum)
+			res, err = p.execWorkerJob(w, jobMsg, jobNum)
 		}()
 		execElapsed := time.Since(execStart)
 
 		if err != nil {
 			log.Printf("[WORKER#%d] %s job#%d ERROR after exec=%.1fs (queue_wait was %.1fs): %v",
 				w.id, jobMsg.jobID, jobNum, execElapsed.Seconds(), queueWait.Seconds(), err)
-			// cancelled ise caller zaten kanaldan vazgeçmiş olabilir — gönderim
-			// non-blocking olmalı ki burada da takılmasın.
 			select {
 			case jobMsg.result <- workerPoolResult{err: err}:
 			default:
 			}
-			// Hata → process'i öldür, runWorker restart eder
+			// Hata → process'i öldür, runWorker lazy standby'a döner
 			w.mu.Lock()
 			w.alive = false
+			cmd := w.cmd
 			w.mu.Unlock()
-			if w.cmd != nil && w.cmd.Process != nil {
-				w.cmd.Process.Kill()
+			if cmd != nil && cmd.Process != nil {
+				cmd.Process.Kill()
 			}
-			return
+			return false
 		}
 
 		log.Printf("[WORKER#%d] %s job#%d DONE exec=%.1fs (queue_wait was %.1fs) score=%d",
@@ -622,17 +755,17 @@ func (p *workerPool) processJobs(w *godotWorker) {
 		select {
 		case jobMsg.result <- workerPoolResult{result: res}:
 		default:
-			// caller zaten timeout olup kanalı terk etmiş — sonucu boşa düştü,
-			// ama en azından worker artık boşa çıktı, sıradaki job'a geçiyor.
 			log.Printf("[WORKER#%d] %s job#%d result discarded — caller already timed out", w.id, jobMsg.jobID, jobNum)
 		}
 
 		// 500 işten sonra graceful restart
 		if jobNum >= 500 {
 			log.Printf("[WORKER#%d] 500 jobs — graceful restart", w.id)
-			p.killWorker(w)
-			return
+			p.stopWorkerProcess(w)
+			return false
 		}
+
+		resetIdle()
 	}
 }
 
@@ -797,34 +930,51 @@ func (p *workerPool) runJob(w *godotWorker, jobMsg workerPoolJob, jobNum int) (*
 		job.Seed, w.id, jobNum, deadline.Format(time.RFC3339), pollCount)
 }
 
-// killWorker — QUIT job dosyası yazar, kısa bekle, sonra zorla öldür
+// killWorker — QUIT job dosyası yazar, erken çıkışı bekler, sonra zorla öldürür
 func (p *workerPool) killWorker(w *godotWorker) {
 	w.mu.Lock()
+	wasAlive := w.alive
+	cmd := w.cmd
+	doneCh := w.doneCh
 	w.alive = false
 	wid := w.id
 	w.mu.Unlock()
 
-	quitFile := filepath.Join(p.jobDir, fmt.Sprintf("wrk_job_%d_quit.json", wid))
-	os.WriteFile(quitFile, []byte("QUIT"), 0600)
-	time.Sleep(2 * time.Second)
-	os.Remove(quitFile)
-
-	w.mu.Lock()
-	if w.cmd != nil && w.cmd.Process != nil {
-		w.cmd.Process.Kill()
+	if !wasAlive && cmd == nil {
+		return
 	}
-	w.mu.Unlock()
+
+	quitFile := filepath.Join(p.jobDir, fmt.Sprintf("wrk_job_%d_quit.json", wid))
+	_ = os.WriteFile(quitFile, []byte("QUIT"), 0644)
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+		case <-time.After(2 * time.Second):
+		}
+	} else {
+		time.Sleep(2 * time.Second)
+	}
+	_ = os.Remove(quitFile)
+
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
 }
 
-// dailyRestart — her 24 saatte bir tüm worker'ları sırayla yeniden başlat
+// dailyRestart — her 24 saatte bir çalışan worker'ları sırayla durdurur (lazy standby'dakilere dokunmaz)
 func (p *workerPool) dailyRestart() {
 	for {
 		time.Sleep(24 * time.Hour)
 		log.Printf("[WORKER_POOL] daily restart")
 		p.mu.Lock()
 		for _, w := range p.workers {
-			p.killWorker(w)
-			time.Sleep(1 * time.Second)
+			w.mu.Lock()
+			alive := w.alive
+			w.mu.Unlock()
+			if alive {
+				p.killWorker(w)
+				time.Sleep(1 * time.Second)
+			}
 		}
 		p.mu.Unlock()
 	}
