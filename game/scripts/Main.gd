@@ -882,7 +882,8 @@ func _ready() -> void:
 	_build_start_ui()
 	_init_game()
 	_apply_audio_settings()
-	_ensure_backend_session()
+	if not OS.has_feature("web"):
+		_ensure_backend_session()
 	# BUG FIX: this used to auto-probe the Nimiq Pay app on EVERY web visit by
 	# injecting a hidden <iframe src="nimiqpay://..."> — a custom, unregistered
 	# URL scheme. Inside the real Nimiq Pay app that scheme is presumably known
@@ -1027,6 +1028,8 @@ func _ensure_backend_session() -> void:
 			if j.parse(body.get_string_from_utf8()) == OK:
 				var d = j.get_data()
 				if d is Dictionary and bool(d.get("ok", false)):
+					if is_instance_valid(_nimiq_bridge) and _nimiq_bridge.auth_verified and str(d.get("player_id", "")) != _nimiq_bridge.auth_player_id:
+						return
 					var tok := str(d.get("token", ""))
 					if tok != "" and _auth_token == "":
 						_auth_token = tok
@@ -1045,7 +1048,7 @@ func _ensure_backend_session() -> void:
 func _apply_server_profile(prof: Dictionary) -> void:
 	_profile_data = prof
 	var addr := str(prof.get("address", ""))
-	if addr != "" and nimiq_address == "":
+	if addr.begins_with("NQ") and nimiq_address == "":
 		nimiq_address = addr
 	var nick := str(prof.get("nickname", ""))
 	if nick != "":
@@ -1702,6 +1705,10 @@ func _on_nimiq_ready(address: String, label: String, avatar_data_url: String, de
 func _on_auth_success(token: String, player_id: String) -> void:
 	print("[MAIN] Auth successful player=%s" % player_id.left(8))
 	_auth_token = token
+	if player_id.begins_with("NQ"):
+		_profile_data = {}
+		nimiq_address = player_id
+		_ensure_backend_session()
 	_auth_failed_retry_done = false  # clear the one-shot retry guard from _on_auth_failed for next time
 
 	# WEB (Hub) sign-in / restored web session identity fix.
@@ -1984,7 +1991,7 @@ func _on_auth_failed(reason: String) -> void:
 		_nimiq_bridge.auth_token     = ""
 		_nimiq_bridge.auth_verified  = false
 		_nimiq_bridge.auth_attempted = true
-	if _auth_token == "" and not _is_nimiq_mode():
+	if not OS.has_feature("web") and _auth_token == "":
 		_ensure_backend_session()
 	_sync_panels()
 	# Any auth failure — including offline/network errors (challenge_fetch_failed,
@@ -2096,6 +2103,8 @@ func _on_auth_failed(reason: String) -> void:
 		_play_waiting_for_auth = false
 		_auth_failed_retry_done = false
 		var _start_as_guest := func():
+			if _started or _auth_token != "": return
+			_ensure_backend_session()
 			_started = true
 			_block_lb_replay = true
 			if is_instance_valid(_leaderboard_panel): _leaderboard_panel.hide_panel()
@@ -7057,8 +7066,8 @@ func _on_play_pressed() -> void:
 	# Do not arm the web auth wait here; otherwise Play stays stuck at
 	# "already waiting on auth" and the native Godot build never reaches the
 	# game. Web exports keep the normal signed/guest flow below unchanged.
-	if _auth_token == "" and (not OS.has_feature("web") or not bool(JavaScriptBridge.eval("window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : false", true))):
-		print("[MAIN] standalone/guest run — starting game directly")
+	if not OS.has_feature("web"):
+		print("[MAIN] local Godot run — bypassing web auth and starting guest game")
 		_start_local_godot_game()
 		return
 

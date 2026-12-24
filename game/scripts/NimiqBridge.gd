@@ -465,7 +465,6 @@ func _sign_and_verify(challenge: String) -> void:
 	NimiqJS.start_sign(challenge)
 	print("[NimiqBridge] waiting for sign result...")
 	var sd := await NimiqJS.await_sign(60.0)
-	print("[NimiqBridge] sign result: %s" % str(sd))
 	auth_attempted = true   # denendi, kabul ya da red fark etmez
 
 	if not sd.get("ok", false):
@@ -476,9 +475,6 @@ func _sign_and_verify(challenge: String) -> void:
 
 	var pub_key   : String = str(sd.get("publicKey", ""))
 	var signature : String = str(sd.get("signature", ""))
-	print("[SIG1] %s" % signature.left(64))
-	print("[SIG2] %s" % signature.right(signature.length() - 64))
-	print("[SIGLEN] %d" % signature.length())
 	_verify_with_backend(challenge, pub_key, signature, "nimiq_pay")
 
 
