@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -271,9 +272,13 @@ func main() {
 	opts := badger.DefaultOptions(dbPath).
 		WithLogger(nil).
 		WithSyncWrites(true).
-		WithValueLogFileSize(64 << 20). // 64 MB vlog files (default is 2 GB)
-		WithBlockCacheSize(64 << 20).
-		WithIndexCacheSize(32 << 20)
+		WithMemTableSize(8 << 20).      // 8 MB memtable (default 64 MB)
+		WithValueThreshold(64 << 10).   // 64 KB value threshold (keeps large replay logs in vlog, fits < maxBatchSize)
+		WithNumMemtables(2).            // 2 memtables (default 5)
+		WithNumCompactors(2).           // 2 compactors (default 4)
+		WithValueLogFileSize(16 << 20). // 16 MB vlog files (default 2 GB)
+		WithBlockCacheSize(4 << 20).    // 4 MB block cache (default 256 MB)
+		WithIndexCacheSize(4 << 20)     // 4 MB index cache (default 0 / unbounded)
 	db, err := badger.Open(opts)
 	if err != nil {
 		log.Fatalf("[FATAL] badger open: %v", err)
@@ -282,6 +287,7 @@ func main() {
 
 	store := game.NewStore(db)
 	store.BackfillPlayerRegistry()
+	debug.FreeOSMemory()
 
 	// Maintenance flags — handled before anything starts serving.
 	for _, arg := range os.Args[1:] {
@@ -337,6 +343,7 @@ func main() {
 						break // no more GC needed
 					}
 				}
+				debug.FreeOSMemory()
 			})
 		}
 	}()

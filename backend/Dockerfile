@@ -20,6 +20,8 @@ COPY --from=builder --chown=65532:65532 /out/logs /app/logs
 COPY --from=builder --chown=65532:65532 /out/replay-verifier /app/replay-verifier
 
 USER 65532:65532
+ENV GOGC=25 \
+    GOMEMLIMIT=40MiB
 EXPOSE 8080
 
 ENTRYPOINT ["/app/nimjump-backend"]
