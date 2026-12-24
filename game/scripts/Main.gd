@@ -1994,6 +1994,11 @@ func _on_auth_failed(reason: String) -> void:
 	if not OS.has_feature("web") and _auth_token == "":
 		_ensure_backend_session()
 	_sync_panels()
+	if OS.has_feature("web") and bool(JavaScriptBridge.eval("!!(window.nimiqPay || window.nimiq)", true)):
+		if _play_waiting_for_auth:
+			var toast := Toast.get_instance()
+			if toast: toast.show_toast("Nimiq Pay sign-in incomplete. Tap Play to retry.", Toast.Kind.WARN)
+		return
 	# Any auth failure — including offline/network errors (challenge_fetch_failed,
 	# verify_failed_*, challenge_parse_failed, etc.) — must still let the player
 	# play. Previously only "no_provider"/"user_rejected" started the game, so
@@ -5665,7 +5670,7 @@ func _build_settings_popup() -> void:
 				if _nimiq_bridge.nimiq_address != "":
 					_nimiq_bridge._do_sign_auth()
 				elif OS.has_feature("web") and not bool(JavaScriptBridge.eval(
-					"window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : !!window._nimiqProviderMissing", true)):
+					"window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : !!(window.nimiqPay || window.nimiq)", true)):
 					# Confirmed NOT inside Nimiq Pay (see _ensure_wallet_then_sign()'s
 					# doc comment — window._nimiqInsidePayNow() answers this
 					# instantly instead of waiting up to ~15s for
@@ -7115,84 +7120,19 @@ func _on_play_pressed() -> void:
 			return
 		_play_waiting_for_auth = true
 		print("[MAIN] play pressed — not signed in, requesting auth")
-		if is_instance_valid(_nimiq_bridge) and not _nimiq_bridge.auth_verified:
-			# LIKELY ROOT CAUSE of "Play does nothing, only on first ever open":
-			# _do_sign_auth() -> NimiqJS.start_sign() calls window.nimiq.sign()
-			# directly, assuming an account is ALREADY connected. That's true
-			# for a RETURNING player (their wallet already has this site
-			# authorized from before), but a brand-new player has never
-			# connected — the only thing that connects them is index.html's
-			# own background nimiq.connect() call, which fires automatically
-			# ~3.5s after page load with NO direct user gesture attached to
-			# it. Wallet/WebView hosts commonly refuse to show (or silently
-			# never resolve) a "connect this new site" approval prompt unless
-			# it's triggered from a real, fresh user tap — which that
-			# background call isn't. Net effect: first-time players' address
-			# never gets set, sign() has nothing to sign with, and the whole
-			# chain just hangs with no error, exactly matching "nothing
-			# happens, only first time" (returning players skip this because
-			# their account is already connected, so sign() alone works).
-			# Fix: explicitly (re-)request the account connection HERE, at
-			# the moment of the Play tap itself — NimiqJS.request_account()
-			# does listAccounts() first (instant, no-op if already connected
-			# — the normal case for returning players) and only falls
-			# through to connect() if truly needed, and THIS call is directly
-			# inside the Play click's own handler, so the gesture is fresh.
-			_ensure_wallet_then_sign()
-			# BELT-AND-SUSPENDERS: the PLAY_STUCK diagnostic (added above) fired
-			# in the wild with signing_in_progress=false a full 10s after Play —
-			# meaning _do_sign_auth() was never even reached, i.e. something
-			# inside _ensure_wallet_then_sign()'s await chain (JS eval / the
-			# unpkg SDK import / sdk.init()/connect() with no timeout on the
-			# import itself) can stall indefinitely in the wild (blocked CDN
-			# request, flaky network, ad-blocker, etc.) with zero error surfaced
-			# back to GDScript. Rather than chase that further blind, force the
-			# actual sign-in attempt directly after a short, bounded wait no
-			# matter what the wallet-connect detour is doing — _do_sign_auth()
-			# already no-ops safely if called twice (see _signing_in_progress
-			# guard in NimiqBridge.gd), so this is a pure safety net, not a
-			# behavior change for the working case (a real Nimiq Pay connect
-			# resolves in well under 6s once the user gesture reaches it).
-			if OS.has_feature("web"):
-				var _kick := get_tree().create_timer(6.0)
-				_kick.timeout.connect(func():
-					if _started or _auth_token != "": return
-					if is_instance_valid(_nimiq_bridge) and not _nimiq_bridge.auth_verified and not bool(_nimiq_bridge.get("_signing_in_progress")):
-						print("[MAIN] wallet-connect detour still not resolved after 6s — forcing sign-in directly")
-						# BUG FIX: this used to call _nimiq_bridge._do_sign_auth()
-						# directly, bypassing _ensure_wallet_then_sign()'s address
-						# refresh entirely. If nimiq_address was still blank/stale
-						# at this point (e.g. right after Settings > Disconnect,
-						# which clears it locally without touching the actual
-						# wallet connection), _do_sign_auth() would sign with
-						# whatever the wallet extension's REAL current account is
-						# but report a blank/wrong nimiq_address to the backend's
-						# verify call — a guaranteed 401, which used to auto-retry
-						# forever (see NimiqBridge.gd's _verify_401_retries fix),
-						# each retry popping a brand new native sign prompt. Route
-						# through _ensure_wallet_then_sign() here too so the
-						# address always gets (re)resolved fresh right before
-						# signing, no matter which path triggers it.
-						_ensure_wallet_then_sign()
-				)
-		# On success start game, on error/rejection reset — user can press play again
-		var _conn_s := _nimiq_bridge.connect("auth_success", func(_t, _p):
+		# Register before starting auth. A background Pay signature can
+		# satisfy this tap too. Failed attempts must not leave stale listeners.
+		var resume_play := func(_t, _p):
+			if not _play_waiting_for_auth: return
 			_play_waiting_for_auth = false
-			# GUARD: same protection as the VS path — only continue into the game
-			# if THIS auth_success came from the Play tap's own (non-silent) sign.
-			# A passive/background auto-sign (silent) resolving while we're armed
-			# must not auto-start an unrequested match ("game started itself right
-			# after opening"). On a silent success just stay authed in the lobby;
-			# the next real Play tap starts instantly.
-			if is_instance_valid(_nimiq_bridge) and bool(_nimiq_bridge.get("_silent_sign_attempt")):
-				print("[MAIN] auth_success was a background/silent sign — NOT auto-starting, staying in lobby")
-				return
-			_on_play_pressed()   # auth received, continue normal flow
+			call_deferred("_on_play_pressed")
+		_nimiq_bridge.auth_success.connect(resume_play, CONNECT_ONE_SHOT)
+		_nimiq_bridge.auth_failed.connect(func(_r):
+			if _nimiq_bridge.auth_success.is_connected(resume_play):
+				_nimiq_bridge.auth_success.disconnect(resume_play)
+				_play_waiting_for_auth = false
 		, CONNECT_ONE_SHOT)
-		var _conn_f := _nimiq_bridge.connect("auth_failed", func(_r):
-			_play_waiting_for_auth = false
-			# handled by _on_auth_failed global handler
-		, CONNECT_ONE_SHOT)
+		_ensure_wallet_then_sign()
 		if OS.has_feature("web"):
 			var t := get_tree().create_timer(10.0)
 			t.timeout.connect(func():
@@ -7236,81 +7176,38 @@ func _on_play_pressed() -> void:
 ## the Hub popup keeps its fresh user gesture (see NimiqJS.start_hub_sign()).
 func _request_wallet_connect() -> void:
 	if not is_instance_valid(_nimiq_bridge): return
-	if _nimiq_bridge.nimiq_address != "":
-		_nimiq_bridge._do_sign_auth()
-		return
-	# Confirmed NOT inside Nimiq Pay → the Hub API web sign-in is the only path
-	# that can work here (window.nimiq never gets set outside Nimiq Pay). Uses
-	# window._nimiqInsidePayNow() for an instant answer instead of waiting up to
-	# ~15s for window._nimiqProviderMissing — see _ensure_wallet_then_sign().
-	if OS.has_feature("web") and not bool(JavaScriptBridge.eval(
-		"window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : !!window._nimiqProviderMissing", true)):
-		_nimiq_bridge.do_web_sign_auth()
-		return
-	# Inside Nimiq Pay — retry the poll.
-	_nimiq_bridge._poll_started = false
-	_nimiq_bridge._poll()
+	_ensure_wallet_then_sign()
 
+
+var _pay_connecting := false
 
 func _ensure_wallet_then_sign() -> void:
-	# Only take the extra request_account() detour if there's an actual
-	# Nimiq provider (window.nimiq, the mini-app SDK) to connect to.
-	#
-	# BUG FIX: this used to read ONLY window._nimiqProviderMissing, which
-	# index.html's _initNimiq() never sets until its OWN async handshake
-	# actually finishes rejecting — a fixed 3.5s startup delay, PLUS
-	# sdk.init()'s own internal 10s timeout, PLUS an unpkg module fetch,
-	# worst case ~15s+. A player who taps Play quickly (completely normal)
-	# hit this check while it was still `undefined` (reads as `false`), so a
-	# real WEB browser got treated as "not yet confirmed missing, assume
-	# still might be Nimiq Pay" — took the mini-app-SDK detour below (which
-	# can never succeed outside Nimiq Pay), burned its own several seconds of
-	# internal timeouts, and fell through to a guest/no-wallet start without
-	# ever reaching the Hub API popup at all. See index.html's
-	# window._nimiqInsidePayNow() doc comment for the full explanation —
-	# it additionally checks window.nimiqPay (injected synchronously by
-	# Nimiq Pay's own WebView host) so a genuine Nimiq Pay session is known
-	# immediately, with no dependency on _initNimiq()'s slow async result.
-	var provider_confirmed_missing := false
-	if OS.has_feature("web"):
-		provider_confirmed_missing = not bool(JavaScriptBridge.eval(
-			"window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : !!window._nimiqProviderMissing", true))
-
-	# Confirmed NOT inside Nimiq Pay — the mini-app SDK path above can never
-	# work here (window.nimiq never gets set), so route straight to the
-	# Nimiq Hub API web sign-in instead of falling through to
-	# _do_sign_auth()'s guaranteed no_provider/guest fallback. This call sits
-	# directly inside the Play tap's own handler (see this function's own
-	# call site in _on_play_pressed), so the Hub API popup still has the
-	# fresh user gesture it needs — see NimiqJS.gd's start_hub_sign() doc
-	# comment for why that matters.
-	if OS.has_feature("web") and provider_confirmed_missing:
-		if is_instance_valid(_nimiq_bridge) and not _nimiq_bridge.auth_verified:
-			_nimiq_bridge.do_web_sign_auth()
+	if not is_instance_valid(_nimiq_bridge) or _nimiq_bridge.auth_verified: return
+	if _pay_connecting or _nimiq_bridge._signing_in_progress: return
+	if not OS.has_feature("web"): return
+	if not bool(JavaScriptBridge.eval("!!(window.nimiqPay || window.nimiq || window._nimiqReady)", true)):
+		_nimiq_bridge.do_web_sign_auth()
 		return
+	_pay_connecting = true
+	# Join the startup account request instead of opening a second picker.
+	for step in 100:
+		if bool(JavaScriptBridge.eval("!!window.nimiq", true)): break
+		await get_tree().create_timer(0.1).timeout
+	if not bool(JavaScriptBridge.eval("!!window._nimiqAddress", true)):
+		JavaScriptBridge.eval("window._njConnectPay && window._njConnectPay(); void 0", true)
+		for step in 600:
+			if bool(JavaScriptBridge.eval("!!window._nimiqAddress || !window._njPayPending", true)): break
+			await get_tree().create_timer(0.1).timeout
+	_pay_connecting = false
+	if _nimiq_bridge.auth_verified or _nimiq_bridge._signing_in_progress: return
+	var addr := str(JavaScriptBridge.eval("window._nimiqAddress || ''", true))
+	if addr.is_empty():
+		_nimiq_bridge._fail_sign_auth("no_provider")
+		return
+	nimiq_address = addr
+	_nimiq_bridge.nimiq_address = addr
+	_nimiq_bridge._do_sign_auth()
 
-	if OS.has_feature("web") and nimiq_address == "" and not provider_confirmed_missing:
-		# Shortened from 20s -> 8s: the 6s force-sign-in watchdog in
-		# _on_play_pressed() already takes over past that point, so letting
-		# this run all the way to 20s just risks a stale request_account()
-		# result landing (and overwriting nimiq_address) after _do_sign_auth()
-		# already fired via the watchdog.
-		var acc := await NimiqJS.request_account(8.0)
-		if acc.get("ok", false):
-			var addr := str(acc.get("address", ""))
-			var label := str(acc.get("label", ""))
-			print("[MAIN] wallet connected via Play tap addr=%s" % addr.left(12))
-			nimiq_address = addr
-			nimiq_label    = label
-			if is_instance_valid(_nimiq_bridge):
-				_nimiq_bridge.nimiq_address = addr
-				_nimiq_bridge.nimiq_label   = label
-		else:
-			print("[MAIN] wallet connect (via Play) not completed: %s" % str(acc.get("err", "?")))
-			# Fall through anyway — _do_sign_auth()'s own no_provider/user_rejected
-			# handling already lets the player start as a guest.
-	if is_instance_valid(_nimiq_bridge):
-		_nimiq_bridge._do_sign_auth()
 
 
 ## Polls /backend/developer-mode periodically for update_active. Doesn't

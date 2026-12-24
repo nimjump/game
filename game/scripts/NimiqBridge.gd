@@ -142,7 +142,8 @@ func _poll() -> void:
 	if not OS.has_feature("web"): return
 
 	# _nimiqAddress dolana kadar max 15 saniye bekle (0.25s × 60)
-	for _w in 60:
+	for _w in 280:
+		if bool(JavaScriptBridge.eval("window._nimiqProviderMissing && !window.nimiqPay && !window.nimiq", true)): break
 		var _a = JavaScriptBridge.eval("window._nimiqAddress || ''", true)
 		var _as := str(_a) if _a != null else ""
 		if _as != "" and _as != "null":
@@ -269,6 +270,7 @@ func _try_restore_session() -> void:
 	var token  = JavaScriptBridge.eval("localStorage.getItem('%s')" % LS_AUTH_TOKEN, true)
 	var pid    = JavaScriptBridge.eval("localStorage.getItem('%s')" % LS_AUTH_PID, true)
 	if token == null or str(token) == "null" or str(token) == "": return
+	if bool(JavaScriptBridge.eval("!!(window.nimiqPay || window.nimiq) && localStorage.getItem('nj_auth_source') !== 'nimiq_pay'", true)): return
 	_restoring_session = true
 	# Ask backend if token is valid
 	var http := HTTPRequest.new()
@@ -636,6 +638,8 @@ func _verify_with_backend(challenge: String, public_key: String, signature: Stri
 			"localStorage.setItem('%s', '%s')" % [LS_AUTH_TOKEN, auth_token], true)
 		JavaScriptBridge.eval(
 			"localStorage.setItem('%s', '%s')" % [LS_AUTH_PID, auth_player_id], true)
+		JavaScriptBridge.eval(
+			"localStorage.setItem('nj_auth_source', '%s')" % auth_source, true)
 		JavaScriptBridge.eval(
 			"localStorage.setItem('nj_auth_exp', '%d')" % auth_expires_at, true)
 		# Cache streak too — see _try_restore_session()'s offline-trust

@@ -437,57 +437,23 @@
     window._nimiqDeviceId = '';
     window._nimiqData     = null;
 
-    // BUG FIX (web sign-in sometimes routes to the Nimiq-Pay-only flow even
-    // in a plain browser, silently skipping the Hub API popup entirely):
-    // Main.gd's Play/Connect-Wallet handlers used to decide mini-app-SDK vs
-    // Hub-API routing by reading ONLY window._nimiqProviderMissing — which
-    // _initNimiq() below never sets until its OWN async handshake actually
-    // finishes rejecting: a fixed 3.5s startup delay, PLUS sdk.init()'s own
-    // internal 10s timeout, PLUS an unpkg module fetch — worst case ~15s+
-    // before it's ever set. A player who taps Play quickly (the completely
-    // normal case) hits that check while it's still `undefined`, which read
-    // as `false` — the code then treated "not yet confirmed missing" as
-    // "assume still might be Nimiq Pay", took the mini-app-SDK detour
-    // (which can never succeed outside Nimiq Pay), burned its own several
-    // seconds of internal timeouts, and only fell through to a guest/no-
-    // wallet start — the Hub API path was never even reached. window.nimiq
-    // and window._nimiqReady are also both still unset at that same early
-    // moment for the exact same reason, so none of the three ever help fast
-    // enough on their own.
-    //
-    // window._nimiqInsidePayNow() fixes this by checking window.nimiqPay
-    // too — the flag Nimiq Pay's own WebView host injects directly, IN
-    // ADDITION to (not instead of) window.nimiq/_nimiqReady — so a genuine
-    // Nimiq Pay session is very unlikely to still show false the instant a
-    // real user gesture (a Play tap) can happen at all. Exposed as its own
-    // always-defined global (NOT nested inside the dismissible Nimiq-Pay-
-    // banner IIFE further below, which early-returns and skips its own
-    // internal copy of this same check entirely once the banner has been
-    // dismissed once this session) so GDScript can call it synchronously,
-    // with zero waiting, at the exact moment of any Play/Connect tap.
     window._nimiqInsidePayNow = function() {
       return !!(window.nimiqPay || window.nimiq || window._nimiqReady);
     };
 
+    // The pinned SDK's init only waits for window.nimiq. Observe the
+    // injected provider directly, including late injection after a cold launch.
+    window._njPayPending = null;
+    window._njConnectPay = function() {
+      if (window._njPayPending) return window._njPayPending;
+      window._njPayPending = _initNimiq().finally(() => { window._njPayPending = null; });
+      return window._njPayPending;
+    };
     async function _initNimiq() {
       try {
-        // Pinned (was @latest) — this package is still 0.x, so @latest could
-        // silently pull a behavior-breaking update (e.g. changing how
-        // listAccounts()/connect() persist across sessions, which is exactly
-        // the kind of change that would look like "keeps asking to
-        // reconnect/resign for no reason" with zero corresponding change on
-        // our side or in the backend logs). Bump this deliberately, on
-        // purpose, after testing — never let it float again.
-        const sdk = await import('https://unpkg.com/@nimiq/mini-app-sdk@0.1.0/dist/index.js');
-        let nimiq;
-        try {
-          nimiq = await sdk.init({ timeout: 10000 });
-          window.nimiq = nimiq;
-        } catch(e) {
-          if (window._DEV) console.warn('[Nimiq] Provider not found:', e);
-          window._nimiqProviderMissing = true; // definitive: we are NOT inside Nimiq Pay
-          return;
-        }
+        const nimiq = window.nimiq;
+        if (!nimiq) return;
+        window._nimiqProviderMissing = false;
         let address = '';
         try {
           const listed = await nimiq.listAccounts();
@@ -520,13 +486,18 @@
         window._nimiqReady = true;
       } catch(e) {
         if (window._DEV) console.warn('[Nimiq] SDK load failed:', e);
-        window._nimiqProviderMissing = true; // SDK itself failed to load -> definitely not inside Nimiq Pay
       }
     }
-    setTimeout(function() {
-      if (typeof requestIdleCallback !== 'undefined') requestIdleCallback(_initNimiq, { timeout: 2000 });
-      else _initNimiq();
-    }, 3500);
+    const payStarted = Date.now();
+    (function observePay() {
+      if (window.nimiq) {
+        window._njConnectPay();
+        return;
+      }
+      const elapsed = Date.now() - payStarted;
+      if (elapsed >= 10000 && !window.nimiqPay) window._nimiqProviderMissing = true;
+      if (elapsed < 60000) setTimeout(observePay, elapsed < 10000 ? 100 : 500);
+    })();
   </script>
 
   <!-- ── NIMIQ HUB API (web browser sign-in) ─────────────────────────────────
