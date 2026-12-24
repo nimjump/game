@@ -1250,7 +1250,7 @@ func _run_server_replay(args: PackedStringArray) -> void:
 			else:
 				break  # truncated marker at end of buffer — stop cleanly
 			continue
-		if b == 0x03:
+		if b == 0x03 or b == 0x07:
 			_ri += 1
 			continue
 		_total_ticks += max(1, (b >> 2) & 0x3F)
@@ -1460,7 +1460,7 @@ func _run_server_worker() -> void:
 				else:
 					break  # truncated marker at end of buffer — stop cleanly
 				continue
-			if b == 0x03:
+			if b == 0x03 or b == 0x07:
 				_ri += 1
 				continue
 			_total_ticks += max(1, (b >> 2) & 0x3F)
@@ -5252,6 +5252,8 @@ func _build_settings_popup() -> void:
 	tap_btn.pressed.connect(func():
 		if _control_mode == "tap": return
 		_control_mode = "tap"
+		if not _started and is_instance_valid(_player) and _player.has_method("set_gyro_control_active"):
+			_player.call("set_gyro_control_active", false)
 		_refresh_ctrl_ui.call()
 		_save_settings()
 	)
@@ -5280,6 +5282,8 @@ func _build_settings_popup() -> void:
 				_control_mode = "tap"
 				var t := Toast.get_instance()
 				if t: t.show_toast("Motion access denied — enable it in your browser/device settings to use Gyro.", Toast.Kind.WARN)
+			if not _started and is_instance_valid(_player) and _player.has_method("set_gyro_control_active"):
+				_player.call("set_gyro_control_active", _control_mode == "gyro")
 			_refresh_ctrl_ui.call()
 			_save_settings()
 		# UX: gyro is genuinely less tested than Tap across real devices —
@@ -7450,6 +7454,10 @@ func _do_start_game(forced_seed: int = 0) -> void:
 				# update_nimiq_display(0) itself.
 				if is_instance_valid(_gm) and _gm.has_method("_reset_quest_counters"):
 					_gm.call("_reset_quest_counters")
+				if _player.has_method("set_char"):
+					_player.call("set_char", _char_index)
+				if _player.has_method("set_gyro_control_active"):
+					_player.call("set_gyro_control_active", _control_mode == "gyro")
 				_player.activate()
 			else:
 				print("[MAIN] platforms not ready or not recording — calling _start_session")

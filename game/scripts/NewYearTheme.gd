@@ -49,8 +49,7 @@ static func _get_soft_dot_tex() -> ImageTexture:
 class Backdrop extends Control:
 	const _ELEM_DIR := "res://assets/backgrounds/Backgrounds/Elements/"
 	const _PNG_DIR  := "res://assets/backgrounds/PNG/Default/"
-	const _MAX_BAKE_W := 640
-	const _MAX_BAKE_H := 1140
+	const _GPU_MAX_DIM := 2048
 
 	# Static sky gradient + crisp pastel stars (baked once inside SubViewport)
 	class _SkyCanvas extends Control:
@@ -91,13 +90,14 @@ class Backdrop extends Control:
 				)
 			var dot_tex := NewYearTheme._get_soft_dot_tex()
 			var star_col := Color(0.98, 0.98, 0.92, 0.82)
+			var res_mul : float = maxf(1.0, minf(w, h) / 600.0)
 			for st in _stars:
 				var pos := Vector2(st.x * w, st.y * h)
-				var rad : float = st.z * 1.35
+				var rad : float = st.z * 1.35 * res_mul
 				if dot_tex != null:
 					draw_texture_rect(dot_tex, Rect2(pos.x - rad, pos.y - rad, rad * 2.0, rad * 2.0), false, star_col)
 				else:
-					draw_circle(pos, st.z, star_col)
+					draw_circle(pos, st.z * res_mul, star_col)
 
 	var _sprites  : Array[Dictionary] = []
 	var _sub_vp   : SubViewport = null
@@ -286,10 +286,18 @@ class Backdrop extends Control:
 		var h : float = size.y
 		if w <= 2.0 or h <= 2.0:
 			return
-		# Cap internal bake resolution to keep VRAM small and bake instant
-		var scale_f : float = minf(1.0, minf(float(_MAX_BAKE_W) / w, float(_MAX_BAKE_H) / h))
-		var bw : int = maxi(64, int(round(w * scale_f)))
-		var bh : int = maxi(64, int(round(h * scale_f)))
+		# Bake at FULL native display pixel resolution (no pixel reduction/blur!)
+		# while keeping the single-draw-call UPDATE_ONCE performance win.
+		var px_scale := Vector2.ONE
+		var vp := get_viewport()
+		if is_instance_valid(vp):
+			var sc := vp.get_final_transform().get_scale()
+			px_scale = Vector2(maxf(1.0, absf(sc.x)), maxf(1.0, absf(sc.y)))
+		var raw_w : float = w * px_scale.x
+		var raw_h : float = h * px_scale.y
+		var cap_f : float = minf(1.0, minf(float(_GPU_MAX_DIM) / maxf(1.0, raw_w), float(_GPU_MAX_DIM) / maxf(1.0, raw_h)))
+		var bw : int = maxi(64, int(round(raw_w * cap_f)))
+		var bh : int = maxi(64, int(round(raw_h * cap_f)))
 		var target_sz := Vector2i(bw, bh)
 		if target_sz == _baked_sz:
 			return

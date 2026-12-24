@@ -2735,7 +2735,7 @@ func _tick_defeat_dialogue(delta: float) -> void:
 	# Phase 3: Mercy beat — restore 1 spare heart, sparkle burst, ease gently to hover spot, fade in dialogue
 	if not _defeat_dlg_started:
 		_defeat_dlg_started = true
-		_defeat_drift_start = _player.global_position if is_instance_valid(_player) else Vector2(_vw * 0.5, _arena_y + 115.0)
+		_defeat_drift_start = _player.global_position if is_instance_valid(_player) else Vector2(_vw * 0.5, _arena_y + 20.0)
 		if is_instance_valid(_player):
 			_player.lives = 1
 			_player.emit_signal("lives_changed", 1)
@@ -2761,7 +2761,7 @@ func _tick_defeat_dialogue(delta: float) -> void:
 			_dlg_panel.modulate.a = 0.0
 
 	var dlg_elapsed := _state_timer - DEFEAT_IMPACT_DUR
-	var hover_target := Vector2(_vw * 0.5, _arena_y + 115.0 + sin(dlg_elapsed * 3.8) * 7.0)
+	var hover_target := Vector2(_vw * 0.5, _arena_y + 20.0 + sin(dlg_elapsed * 3.8) * 7.0)
 	if is_instance_valid(_player):
 		var dt := clampf(dlg_elapsed / DEFEAT_DRIFT_DUR, 0.0, 1.0)
 		var smooth := dt * dt * (3.0 - 2.0 * dt)

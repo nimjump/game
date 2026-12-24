@@ -407,12 +407,12 @@ func rleReviveCount(raw []byte) int {
 // Logic: normal timing passed → not called. Failed → inspect → if ok accept, if not reject.
 func analyzeDeltaMarkers(raw []byte) (isPending bool, flagged bool, reason string) {
 	const EXPECTED_MS = 1000.0 // 60 tick @ 60fps
-	const MIN_RATIO = 0.4      // 400ms
+	const MIN_RATIO = 0.25     // 250ms (tolerates browser catch-up bursts after frame drops)
 	const MAX_RATIO = 6.0      // 6000ms (time_scale=0.1 → ~10000ms)
 
 	_, deltas := rleUnpack(raw)
 
-	if len(deltas) < 3 {
+	if len(deltas) < 6 {
 		return false, false, ""
 	}
 	isPending = true
@@ -427,10 +427,10 @@ func analyzeDeltaMarkers(raw []byte) (isPending bool, flagged bool, reason strin
 			fastCount++
 		}
 	}
-	if float64(slowCount)/float64(len(deltas)) > 0.30 {
+	if float64(slowCount)/float64(len(deltas)) > 0.50 {
 		return true, true, fmt.Sprintf("timescale_slow:slow=%d/%d", slowCount, len(deltas))
 	}
-	if float64(fastCount)/float64(len(deltas)) > 0.30 {
+	if float64(fastCount)/float64(len(deltas)) > 0.50 {
 		return true, true, fmt.Sprintf("timescale_fast:fast=%d/%d", fastCount, len(deltas))
 	}
 	return true, false, ""

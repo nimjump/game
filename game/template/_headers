@@ -50,3 +50,15 @@
   Cross-Origin-Opener-Policy: unsafe-none
   Cross-Origin-Embedder-Policy: unsafe-none
   Content-Security-Policy: default-src 'self' https: wss: blob: data:; script-src 'self' https: blob: data: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; script-src-elem 'self' https: blob: data: 'unsafe-inline'; worker-src 'self' https: blob: data:; connect-src 'self' https: wss: blob: data:; style-src 'self' https: 'unsafe-inline'; img-src 'self' https: blob: data:; font-src 'self' https: data:; media-src 'self' https: blob: data:; manifest-src 'self' https:; frame-src 'self' https:; child-src 'self' https: blob:; object-src 'none'
+
+/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
+
+/index.js
+  Cache-Control: no-cache
+
+/wasm-loader.js
+  Cache-Control: no-cache

@@ -197,6 +197,7 @@ var _replay_mode      : ReplayMode = ReplayMode.OFF
 var _is_seeking       : bool = false  # true during seek_to_tick silent loop — suppresses tweens
 var _replay_log       : PackedByteArray = PackedByteArray()  
 var _last_tick_ms     : int = 0   # real timestamp (for time_scale detection)
+var _pause_start_ms   : int = 0   # tracks pause start so resume shifts _last_tick_ms cleanly
 var _after_delta_marker : bool = false  # true for exactly one tick after writing a delta marker — prevents extending into marker bytes
 var _replay_tick_count : int = 0   # how many ticks recorded / played
 var _rle_run_pos      : int = 0   # PLAYING: current RLE byte position
@@ -733,6 +734,12 @@ func _physics_process(_delta: float) -> void:
 func _run_one_tick() -> void:
 	# GM-RT: compute player_ready once; direct field access avoids .get() string lookup
 	var player_ready : bool = is_instance_valid(player) and player._initialized
+	# DETERMINISM FIX: Never tick moving platforms or gameplay while idle in lobby
+	# (before player.activate() sets _initialized=true). Otherwise moving platforms
+	# advance _move_ticks during menu wait + UI fade-out while server replay starts
+	# at _move_ticks=0, causing ~50% of normal runs to desync and get flagged!
+	if not player_ready and not calib_mode:
+		return
 	if is_instance_valid(_boss_manager) and _boss_manager.is_active():
 		# Boss mode runs natively inside the EXACT same 60Hz deterministic tick + RLE replay pipeline!
 		if Engine.time_scale != 1.0:
@@ -768,6 +775,8 @@ func _run_one_tick() -> void:
 		return
 
 	_simulate_gm_tick()
+	if _game_over:
+		return
 	# Tick platforms FIRST so moving platforms update prev_pos/delta_pos before player & enemies resolve!
 	for i in range(_platforms.size() - 1, -1, -1):
 		var plat := _platforms[i]
@@ -2713,11 +2722,19 @@ func _perform_revive_state() -> void:
 
 
 func set_gameplay_paused(paused: bool) -> void:
+	if paused == _gameplay_paused:
+		return
 	_gameplay_paused = paused
-	if not paused:
+	if paused:
+		_pause_start_ms = Time.get_ticks_msec()
+	else:
 		_kb_left_pending = false
 		_kb_right_pending = false
-		_last_tick_ms = Time.get_ticks_msec()
+		# Shift _last_tick_ms by the pause duration instead of resetting to now;
+		# resetting mid-60-tick-bucket made the remaining ticks look <400ms (false timescale_fast).
+		if _pause_start_ms > 0 and _last_tick_ms > 0:
+			_last_tick_ms += maxi(0, Time.get_ticks_msec() - _pause_start_ms)
+		_pause_start_ms = 0
 
 
 func revive_player() -> void:
@@ -3216,6 +3233,7 @@ func _init_game_from_seed() -> void:
 	_replay_tick        = 0   # kept in sync with _replay_tick_count during PLAYING
 	_replay_tick_count  = 0
 	_last_tick_ms       = 0
+	_pause_start_ms     = 0
 	_after_delta_marker = false
 	_rle_run_rem        = 0
 	_rle_run_val        = 0
@@ -3523,6 +3541,7 @@ func prep_worker_job() -> void:
 	_rle_run_rem        = 0
 	_rle_run_val        = 0
 	_last_tick_ms       = 0
+	_pause_start_ms     = 0
 	_after_delta_marker = false
 	_enemy_spawn_counter    = 0
 	highest_y               = 0
@@ -3842,13 +3861,13 @@ func _submit_session() -> void:
 	if main_node_ref and main_node_ref.get("_char_index") != null:
 		char_idx = int(main_node_ref.get("_char_index"))
 
-	# Gyro-only movement ramp (see Player.gd's set_gyro_control_active doc
-	# comment) — recorded once per match here, same pattern as char_idx just
-	# above, so the server's replay verification knows whether to apply the
-	# ramp too. Read live off Main's current control-mode setting — safe
-	# because it can't change mid-match (no in-run UI for it).
-	var gyro_active : bool = false
-	if main_node_ref and main_node_ref.get("_control_mode") != null:
+	# Gyro-only movement ramp — MUST report the exact flag Player.gd actually
+	# simulated with during this run (not a live UI setting that might have
+	# changed after _init_game_from_seed), so client and server always match.
+	var gyro_active : bool = _replay_gyro_active
+	if is_instance_valid(player) and player.get("_gyro_control_active_run") != null:
+		gyro_active = bool(player.get("_gyro_control_active_run"))
+	elif main_node_ref and main_node_ref.get("_control_mode") != null:
 		gyro_active = (str(main_node_ref.get("_control_mode")) == "gyro")
 
 	var replay_b64 := ""

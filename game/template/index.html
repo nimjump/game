@@ -1873,36 +1873,13 @@ function initGodotGame() {
         }
         return;
       }
-      // PERF FIX: Godot's canvasResizePolicy=2 reads window.devicePixelRatio
-      // directly inside GodotDisplayScreen.getPixelRatio(). On 3x mobile
-      // screens / 2x Retina displays that causes 4x-9x pixel fill-rate in
-      // WebGL2 Compatibility mode and overwrote our previous backing-store cap
-      // right after dispatchEvent('resize'). Cap devicePixelRatio cleanly once
-      // (1.35x on mobile/touch, 1.5x on desktop) so visuals stay razor-sharp
-      // while slashing GPU fragment work by 2x-5x.
-      if (!window.__njDprCapped) {
-        window.__njDprCapped = true;
-        var _nativeDpr = Number(window.devicePixelRatio) || 1;
-        var _isTouchMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) <= 900);
-        var _maxDpr = _isTouchMobile ? 1.35 : 1.5;
-        var _cappedDpr = Math.min(_nativeDpr, _maxDpr);
-        window.__njNativeDpr = _nativeDpr;
-        if (_nativeDpr > _maxDpr) {
-          try {
-            Object.defineProperty(window, 'devicePixelRatio', {
-              configurable: true,
-              get: function () { return _cappedDpr; }
-            });
-          } catch (_e) {}
-        }
-      }
-      var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      var dpr = Math.min(window.devicePixelRatio || 1, 2);
       var newW = Math.round(rect.width * dpr);
       var newH = Math.round(rect.height * dpr);
       if (canvas.width === newW && canvas.height === newH) return;
       canvas.width = newW;
       canvas.height = newH;
-      if (DEV) window._earlyLog('Canvas backing store synced: ' + newW + 'x' + newH + ' (dpr=' + dpr.toFixed(2) + ', native=' + (window.__njNativeDpr || window.devicePixelRatio || 1).toFixed(2) + ')');
+      if (DEV) window._earlyLog('Canvas backing store synced: ' + newW + 'x' + newH + ' (dpr=' + dpr.toFixed(2) + ')');
       // Nudge the engine: Godot's viewport/input code derives its touch-
       // to-game-coordinate ratio from canvas.width/height vs. the CSS
       // box, but only recomputes it in response to a resize signal, not
