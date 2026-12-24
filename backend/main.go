@@ -415,7 +415,7 @@ func main() {
 	}()
 
 	server := &fasthttp.Server{
-		Handler:         corsMiddleware(r.Handler),
+		Handler:         fasthttp.CompressHandlerLevel(corsMiddleware(r.Handler), fasthttp.CompressBestSpeed),
 		Name:            "nimjump",
 		Concurrency:     4 * 1024, // max concurrent connections
 		ReadBufferSize:  4 * 1024, // 4KB — sufficient for small JSON requests

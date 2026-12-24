@@ -186,14 +186,9 @@ func (s *Server) handleAdminPlayer(ctx *fasthttp.RequestCtx) {
 
 	// ── Leaderboard rank ─────────────────────────────────────────────────────
 	// (all-time removed from the admin panel — daily/weekly only)
-	dailyRank, weeklyRank := 0, 0
 	dailyPeriod, weeklyPeriod := game.CurrentPeriods()
-	if entries, err := s.Store.GetLeaderboardPaged("daily", dailyPeriod, 0, 0, playerID); err == nil {
-		for _, e := range entries { if e.PlayerID == playerID { dailyRank = e.Rank; break } }
-	}
-	if entries, err := s.Store.GetLeaderboardPaged("weekly", weeklyPeriod, 0, 0, playerID); err == nil {
-		for _, e := range entries { if e.PlayerID == playerID { weeklyRank = e.Rank; break } }
-	}
+	dailyRank := s.Store.RankMapForPeriod("daily", dailyPeriod)[playerID]
+	weeklyRank := s.Store.RankMapForPeriod("weekly", weeklyPeriod)[playerID]
 
 	// ── Reward history ────────────────────────────────────────────────────────
 	// ListRewardsByPlayer(playerID, 0) — limit=0 means "no cap" (see its own

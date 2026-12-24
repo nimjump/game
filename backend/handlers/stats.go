@@ -115,16 +115,10 @@ func (s *Server) handleStats(ctx *fasthttp.RequestCtx) {
 	}
 
 	// ── Leaderboard sıralaması ────────────────────────────────────────────────
-	rank := 0
-	entries, lbErr := s.Store.GetLeaderboardPaged(periodType, period, 0, 0, playerID)
-	if lbErr == nil {
-		for _, e := range entries {
-			if e.PlayerID == playerID {
-				rank = e.Rank
-				break
-			}
-		}
-	}
+	// Use RankMapForPeriod (reads cached ranked summaries with ZERO BadgerDB
+	// nickname lookups) instead of GetLeaderboardPaged(..., 0, 0) which fetched
+	// every player's nickname just to find 1 rank.
+	rank := s.Store.RankMapForPeriod(periodType, period)[playerID]
 
 	// ── Daily earn cap ────────────────────────────────────────────────────────
 	capStats := s.Store.GetDailyCapStats(playerID)

@@ -259,13 +259,38 @@ func (s *Server) StartBackgroundServices() {
 	log.Printf("[STARTUP] background services started (retry loop + balance monitor + leaderboard payout loop + cloudflare ip refresher)")
 }
 
+var (
+	devModeCacheMu  sync.RWMutex
+	devModeCacheRaw []byte
+	devModeCacheAt  time.Time
+)
+
+func invalidateDevModeCache() {
+	devModeCacheMu.Lock()
+	devModeCacheRaw = nil
+	devModeCacheAt = time.Time{}
+	devModeCacheMu.Unlock()
+}
+
 // GET /backend/developer-mode — public, read-only status endpoint. Also
 // carries the update-lock flag (client polls this to know whether starting
 // a new game should be blocked) and the leaderboard on/off flags.
 func (s *Server) handleDeveloperModeGet(ctx *fasthttp.RequestCtx) {
+	now := time.Now()
+	devModeCacheMu.RLock()
+	if len(devModeCacheRaw) > 0 && now.Sub(devModeCacheAt) < 3*time.Second {
+		raw := devModeCacheRaw
+		devModeCacheMu.RUnlock()
+		ctx.SetContentType("application/json")
+		ctx.SetStatusCode(200)
+		ctx.Response.SetBodyRaw(raw)
+		return
+	}
+	devModeCacheMu.RUnlock()
+
 	on := s.Store.GetDeveloperMode()
 	cfg := s.Store.GetAppConfig()
-	writeJSON(ctx, 200, map[string]any{
+	raw, err := json.Marshal(map[string]any{
 		"developer_mode":             on,
 		"message":                    "We're currently updating the game. Come back soon!",
 		"update_active":              cfg.UpdateActive,
@@ -275,6 +300,18 @@ func (s *Server) handleDeveloperModeGet(ctx *fasthttp.RequestCtx) {
 		"boss_bounty_reward_nim":     s.Store.BossBountyRewardNIM(),
 		"boss_kill_reward_nim":       s.Store.BossKillRewardNIM(),
 	})
+	if err != nil {
+		writeErr(ctx, 500, "marshal_error")
+		return
+	}
+	devModeCacheMu.Lock()
+	devModeCacheRaw = raw
+	devModeCacheAt = now
+	devModeCacheMu.Unlock()
+
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(200)
+	ctx.Response.SetBodyRaw(raw)
 }
 
 // POST /bj/admin/developer-mode — toggle dev mode from admin panel
@@ -291,6 +328,7 @@ func (s *Server) handleDeveloperModeSet(ctx *fasthttp.RequestCtx) {
 		writeErr(ctx, 500, "save_error")
 		return
 	}
+	invalidateDevModeCache()
 	log.Printf("[ADMIN] developer_mode=%v", req.Enabled)
 	writeJSON(ctx, 200, map[string]any{"ok": true, "developer_mode": req.Enabled})
 }
@@ -761,13 +799,15 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 						bossKillRate := s.Store.BossKillRewardNIM()
 						bossTotalNIM := float64(clampedBosses) * bossKillRate
 						if bossTotalNIM > 0 {
-							if balAdd := int(math.Round(bossTotalNIM)); balAdd > 0 {
-								_, _ = s.Store.AddNIMBalance(playerID, balAdd)
-							}
 							if s.Store.CanEarnNIM(playerID) {
 								if okIP, ierr := s.Store.CheckAndRecordIPRewardEligibility(clientIP, playerID); ierr == nil && okIP {
-									_, _ = s.Store.QueueReward(playerID, bossTotalNIM, fmt.Sprintf("boss_kill:count=%d", clampedBosses))
+									_, actualNIM, _ := s.Store.QueueRewardCappedWithReason(playerID, bossTotalNIM, fmt.Sprintf("boss_kill:count=%d", clampedBosses))
+									if balAdd := int(math.Round(actualNIM)); balAdd > 0 {
+										_, _ = s.Store.AddNIMBalance(playerID, balAdd)
+									}
 								}
+							} else if balAdd := int(math.Round(bossTotalNIM)); balAdd > 0 {
+								_, _ = s.Store.AddNIMBalance(playerID, balAdd)
 							}
 						}
 					}
