@@ -851,6 +851,57 @@
         s=_sounds.damage; if(s){s.audio.currentTime=0;s.audio.volume=_effVol('SFX_Damage');s.audio.play().catch(function(){});}
       }
     };
+    var _sfxCtx = null;
+    var _sfxLast = Object.create(null);
+    function _tone(freq, freqEnd, dur, type, gainScale) {
+      try {
+        var Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        if (!_sfxCtx) _sfxCtx = new Ctx();
+        if (_sfxCtx.state === 'suspended') _sfxCtx.resume().catch(function(){});
+        var vol = _effVol('SFX_Jump') * (gainScale || 0.14);
+        if (vol <= 0.001) return;
+        var now = _sfxCtx.currentTime;
+        var osc = _sfxCtx.createOscillator();
+        var g = _sfxCtx.createGain();
+        osc.type = type || 'triangle';
+        osc.frequency.setValueAtTime(freq, now);
+        if (freqEnd && freqEnd !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), now + dur);
+        g.gain.setValueAtTime(vol, now);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+        osc.connect(g);
+        g.connect(_sfxCtx.destination);
+        osc.start(now);
+        osc.stop(now + dur + 0.01);
+      } catch(e) {}
+    }
+    window._gdPlaySfx = function(name) {
+      if (!_unlocked || _busMute.Master) return;
+      var k = String(name || '');
+      if (k === 'jump') { window._gdSound('jump_play'); return; }
+      if (k === 'damage') { window._gdSound('damage_play'); return; }
+      var nowMs = performance.now();
+      if (_sfxLast[k] && (nowMs - _sfxLast[k]) < 35) return;
+      _sfxLast[k] = nowMs;
+      switch (k) {
+        case 'coin': _tone(880, 1320, 0.09, 'sine', 0.14); break;
+        case 'carrot': _tone(660, 990, 0.10, 'triangle', 0.14); break;
+        case 'spring': _tone(320, 960, 0.16, 'triangle', 0.16); break;
+        case 'powerup': case 'chest_pickup': case 'chest_open': case 'shard_craft': case 'boss_victory':
+          _tone(523, 1046, 0.18, 'triangle', 0.16); break;
+        case 'enemy_stomp': case 'combo_kill': _tone(440, 220, 0.11, 'square', 0.11); break;
+        case 'plat_crack': case 'plat_break': _tone(220, 110, 0.08, 'sawtooth', 0.09); break;
+        case 'boss_hit': case 'boss_shield_break': case 'shield_break': _tone(300, 120, 0.14, 'sawtooth', 0.15); break;
+        case 'boss_roar': case 'boss_attack': case 'laser_shot': _tone(190, 85, 0.18, 'sawtooth', 0.13); break;
+        case 'portal_enter': _tone(360, 720, 0.22, 'sine', 0.14); break;
+        case 'ui_click': case 'ui_tab': case 'ui_open': case 'ui_close': case 'equip': case 'vs_tick':
+          _tone(600, 740, 0.05, 'sine', 0.09); break;
+        case 'vs_go': _tone(784, 1175, 0.14, 'triangle', 0.15); break;
+        case 'typewriter': _tone(720, 720, 0.025, 'square', 0.05); break;
+        case 'player_fall': case 'gameover': _tone(380, 130, 0.25, 'triangle', 0.14); break;
+        default: _tone(520, 620, 0.06, 'sine', 0.08); break;
+      }
+    };
     window._gdSetBus = function(bus, vol, muted) {
       _busVol[bus]=parseFloat(vol)||0;
       _busMute[bus]=(muted===true||muted==='true');
@@ -1822,13 +1873,36 @@ function initGodotGame() {
         }
         return;
       }
+      // PERF FIX: Godot's canvasResizePolicy=2 reads window.devicePixelRatio
+      // directly inside GodotDisplayScreen.getPixelRatio(). On 3x mobile
+      // screens / 2x Retina displays that causes 4x-9x pixel fill-rate in
+      // WebGL2 Compatibility mode and overwrote our previous backing-store cap
+      // right after dispatchEvent('resize'). Cap devicePixelRatio cleanly once
+      // (1.35x on mobile/touch, 1.5x on desktop) so visuals stay razor-sharp
+      // while slashing GPU fragment work by 2x-5x.
+      if (!window.__njDprCapped) {
+        window.__njDprCapped = true;
+        var _nativeDpr = Number(window.devicePixelRatio) || 1;
+        var _isTouchMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) <= 900);
+        var _maxDpr = _isTouchMobile ? 1.35 : 1.5;
+        var _cappedDpr = Math.min(_nativeDpr, _maxDpr);
+        window.__njNativeDpr = _nativeDpr;
+        if (_nativeDpr > _maxDpr) {
+          try {
+            Object.defineProperty(window, 'devicePixelRatio', {
+              configurable: true,
+              get: function () { return _cappedDpr; }
+            });
+          } catch (_e) {}
+        }
+      }
       var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       var newW = Math.round(rect.width * dpr);
       var newH = Math.round(rect.height * dpr);
       if (canvas.width === newW && canvas.height === newH) return;
       canvas.width = newW;
       canvas.height = newH;
-      if (DEV) window._earlyLog('Canvas backing store synced: ' + newW + 'x' + newH + ' (dpr=' + dpr.toFixed(2) + ', native=' + (window.devicePixelRatio || 1).toFixed(2) + ')');
+      if (DEV) window._earlyLog('Canvas backing store synced: ' + newW + 'x' + newH + ' (dpr=' + dpr.toFixed(2) + ', native=' + (window.__njNativeDpr || window.devicePixelRatio || 1).toFixed(2) + ')');
       // Nudge the engine: Godot's viewport/input code derives its touch-
       // to-game-coordinate ratio from canvas.width/height vs. the CSS
       // box, but only recomputes it in response to a resize signal, not

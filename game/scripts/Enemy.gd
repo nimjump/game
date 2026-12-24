@@ -465,14 +465,15 @@ func _load_effect_texture(etype: int) -> void:
 # ══════════════════════════════════════════════════════════════════════
 #  SETUP
 # ══════════════════════════════════════════════════════════════════════
-# Cached solid-color textures — built once per enemy instance after _vw/_vh are known
-var _tex_rain      : ImageTexture = null
-var _tex_ice       : ImageTexture = null
-var _tex_blob      : ImageTexture = null
-var _tex_cloud_atk : ImageTexture = null
-var _tex_mini      : ImageTexture = null
-var _tex_puff      : ImageTexture = null
-var _tex_dirt      : ImageTexture = null
+# Cached solid/circle textures — built ONCE globally instead of per enemy spawn!
+static var _shared_tex_ready : bool = false
+static var _tex_rain      : ImageTexture = null
+static var _tex_ice       : ImageTexture = null
+static var _tex_blob      : ImageTexture = null
+static var _tex_cloud_atk : ImageTexture = null
+static var _tex_mini      : ImageTexture = null
+static var _tex_puff      : ImageTexture = null
+static var _tex_dirt      : ImageTexture = null
 
 func _make_solid_tex(color: Color, w: int, h: int) -> ImageTexture:
 	var img := Image.create(maxi(w, 1), maxi(h, 1), false, Image.FORMAT_RGBA8)
@@ -508,19 +509,9 @@ func _make_circle_tex(color: Color, size: int) -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 func _init_tex_cache() -> void:
-	# BUG FIX (determinism/anti-cheat parity): dokular (texture) sadece görsel
-	# olduğu için headless'ta atlanabilir, ama _init_projectile_pools() öyle
-	# değil — o, solucanın toprak atışı ve slime'ların fırlattığı parçacıklar
-	# gibi GERÇEK hasar veren interactable'ların (proj_damage) kaydedildiği
-	# Area2D havuzlarını oluşturuyor. Bu çağrı "if not _is_headless" bloğunun
-	# İÇİNE alınmıştı, yani headless modda (server/replay simülasyonu) bu
-	# havuzlar hiç oluşmuyordu → _pool_acquire() her zaman boş dönüyordu →
-	# _register_interactable() hiç çağrılmıyordu. Sonuç: client'ta oyuncuya
-	# gerçekten çarpıp hasar veren bu atışlar, headless/server tarafında HİÇ
-	# var olmuyordu (aynı bug sınıfı, _slime_green_death_cloud'daki yorumda
-	# bahsedilen sorunun bir üst seviyesi). Şimdi havuzlar her modda kuruluyor,
-	# sadece pahalı/gereksiz doku üretimi (_make_*_tex) headless'ta atlanıyor.
-	if not _is_headless:
+	# Shared procedural textures are generated ONCE per app run (visual-only).
+	if not _is_headless and not _shared_tex_ready:
+		_shared_tex_ready = true
 		_tex_rain      = _make_solid_tex(Color(0.4, 0.7, 1.0, 0.8),   int(_vw * 0.006) + 1, int(_vh * 0.02) + 1)
 		_tex_ice       = _make_circle_tex(Color(0.4, 0.75, 1.0, 0.85),  int(_vw * 0.117))
 		_tex_blob      = _make_circle_tex(Color(0.2, 0.85, 0.15, 0.95), int(_vw * 0.023))
@@ -528,20 +519,31 @@ func _init_tex_cache() -> void:
 		_tex_mini      = _make_circle_tex(Color(0.65, 0.2, 0.9, 0.95),  int(_vw * 0.033))
 		_tex_puff      = _make_circle_tex(Color(0.6, 0.4, 0.15, 0.85),  int(_vw * 0.023))
 		_tex_dirt      = _make_circle_tex(Color(0.55, 0.35, 0.12, 1.0), int(_vw * 0.040))
-	_init_projectile_pools()   # her zaman çalışır — headless'ta tex parametreleri null olur, sorun değil (hiç çizilmiyor zaten)
+	_init_projectile_pools()
 
 # ── PROJECTILE POOL HELPERS (EN-11) ───────────────────────────────────────────
 
-## Pre-allocates pool nodes and hides them. Called once from _init_tex_cache.
+## Pre-allocates ONLY the projectile pool(s) this specific enemy_type actually uses.
+## Saves up to 33 unused Area2D/CollisionShape2D/Sprite2D nodes per enemy while
+## preserving 100% identical pool availability in both headless and visual modes!
 func _init_projectile_pools() -> void:
 	var parent := get_parent()
 	if not parent: return
-	_pool_rain      = _build_pool(_POOL_SIZE_RAIN,      "rect",   _tex_rain,      8)
-	_pool_ice       = _build_pool(_POOL_SIZE_ICE,       "circle", _tex_ice,       8)
-	_pool_blob      = _build_pool(_POOL_SIZE_BLOB,      "circle", _tex_blob,      8)
-	_pool_cloud_atk = _build_pool(_POOL_SIZE_CLOUD_ATK, "circle", _tex_cloud_atk, 8)
-	_pool_mini      = _build_pool(_POOL_SIZE_MINI,      "circle", _tex_mini,      4)
-	_pool_dirt      = _build_pool(_POOL_SIZE_DIRT,      "rect",   _tex_dirt,      8)
+	match enemy_type:
+		EnemyType.CLOUD:
+			_pool_rain      = _build_pool(_POOL_SIZE_RAIN,      "rect",   _tex_rain,      8)
+		EnemyType.SLIME_BLUE:
+			_pool_ice       = _build_pool(_POOL_SIZE_ICE,       "circle", _tex_ice,       8)
+		EnemyType.SLIME_GREEN:
+			_pool_blob      = _build_pool(_POOL_SIZE_BLOB,      "circle", _tex_blob,      8)
+			_pool_cloud_atk = _build_pool(_POOL_SIZE_CLOUD_ATK, "circle", _tex_cloud_atk, 8)
+		EnemyType.SLIME_PURPLE:
+			_pool_mini      = _build_pool(_POOL_SIZE_MINI,      "circle", _tex_mini,      4)
+		EnemyType.WORM_GREEN, EnemyType.WORM_PINK:
+			if not _worm_is_baby:
+				_pool_dirt  = _build_pool(_POOL_SIZE_DIRT,      "rect",   _tex_dirt,      8)
+		_:
+			pass
 
 func _build_pool(count: int, shape_type: String, tex: Texture2D, layer: int) -> Array:
 	var parent := get_parent()

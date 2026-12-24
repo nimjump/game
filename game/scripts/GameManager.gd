@@ -658,6 +658,56 @@ func refresh_holiday_items() -> void:
 		_boss_manager.call("refresh_holiday_loot")
 
 
+var _vis_anim_time : float = 0.0
+
+func _process(delta: float) -> void:
+	# Strictly visual-only (never runs headless or during seek_to_tick — 0 determinism impact).
+	if _is_headless or _is_seeking: return
+	if camera == null or not is_instance_valid(camera): return
+	var dt := minf(delta, 0.05)
+	_vis_anim_time += dt
+	var boss_active : bool = is_instance_valid(_boss_manager) and _boss_manager.is_active()
+	var cam_y : float = camera.position.y
+	var cull_margin : float = VH * 0.78
+
+	# 1. Off-screen visual culling for platforms & enemies (outside boss fights)
+	if not boss_active:
+		for plat in _platforms:
+			if is_instance_valid(plat):
+				var on_scr := absf(plat.position.y - cam_y) <= cull_margin
+				if plat.visible != on_scr:
+					plat.visible = on_scr
+		for e in _enemies:
+			if is_instance_valid(e) and not bool(e.get("_removed")):
+				var on_scr := absf(e.position.y - cam_y) <= cull_margin
+				if e.visible != on_scr:
+					e.visible = on_scr
+
+	# 2. Shared zero-Tween visual animation + culling for on-screen items & lucky cards
+	var card_bob_sin : float = sin(_vis_anim_time * 5.236)
+	for entry in _interactables:
+		if entry["used"]: continue
+		var area : Node = entry["area"]
+		if not is_instance_valid(area): continue
+		var etype : String = entry["type"]
+		if etype == "item":
+			var on_scr := boss_active or absf(area.position.y - cam_y) <= cull_margin
+			if area.visible != on_scr:
+				area.visible = on_scr
+			if on_scr and area is Item:
+				(area as Item).update_visual_anim(_vis_anim_time)
+		elif etype == "card":
+			var on_scr := boss_active or absf(area.position.y - cam_y) <= cull_margin
+			if area.visible != on_scr:
+				area.visible = on_scr
+			if on_scr:
+				var cd = entry["data"]
+				if cd is Dictionary:
+					var anim_n = cd.get("anim")
+					if is_instance_valid(anim_n):
+						anim_n.position.y = card_bob_sin * float(cd.get("bob_amp", VH * 0.00625))
+
+
 # ───────────────────────────────────────────────────────────────────
 #  MAIN LOOP
 # ───────────────────────────────────────────────────────────────────
@@ -1806,12 +1856,6 @@ func _spawn_spinning_card(spawn_pos: Vector2, plat: Node2D = null) -> void:
 		area.add_child(anim)
 		anim_ref = anim
 
-		var bob := anim.create_tween()
-		bob.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-		bob.set_loops()
-		bob.tween_property(anim, "position:y", -VH * 0.00625, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-		bob.tween_property(anim, "position:y",  VH * 0.00625, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-
 	_interactables.append({
 		"area": area, "type": "card",
 		"data": {
@@ -1819,6 +1863,7 @@ func _spawn_spinning_card(spawn_pos: Vector2, plat: Node2D = null) -> void:
 			"fx_color": fx_color,
 			"anim": anim_ref,
 			"sf": sf_ref,
+			"bob_amp": VH * 0.00625,
 			"result_slot": result_slot,
 			"plat": plat,
 			"offset": Vector2(0, -VH * 0.06),

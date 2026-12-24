@@ -60,6 +60,8 @@ const _TEX_MOVE_WING_R   := preload("res://assets/items/wing_right.png")
 const _TEX_SNOW_NORMAL   := preload("res://assets/environment/ground_snow.png")
 const _TEX_SNOW_BROKEN   := preload("res://assets/environment/ground_snow_broken.png")
 
+static var _is_headless : bool = DisplayServer.get_name() == "headless"
+
 var game_manager     : Node
 var _rng             : RandomNumberGenerator = RandomNumberGenerator.new()  # independent — visual effects only
 var _vw : float = GameConstants.VW
@@ -92,7 +94,7 @@ func setup(ptype: PlatformType, texture: Texture2D, plat_size: Vector2, broken_t
 	_col_shape.name = "CollisionShape2D"
 	add_child(_col_shape)
 
-	if DisplayServer.get_name() == "headless": return
+	if _is_headless: return
 
 	_sprite = Sprite2D.new()
 	_sprite.texture = use_tex
@@ -125,7 +127,7 @@ func configure_motion(axis: int, amp: float, speed: float, phase: float) -> void
 	prev_pos   = base_pos
 	delta_pos  = Vector2.ZERO
 	_move_ticks = 0
-	if DisplayServer.get_name() != "headless" and is_instance_valid(_sprite):
+	if not _is_headless and is_instance_valid(_sprite):
 		# Keep full vibrant sprite colors and attach real Kenney motion hardware underneath:
 		#   axis 1 (horizontal): Kenney conveyor directional module + twin spinning steel gears
 		#   axis 2 (vertical):   Kenney Jumper Pack fluttering wings on left/right underside
@@ -221,7 +223,7 @@ func simulate_tick() -> bool:
 			snappedf(global_position.y - prev_pos.y, 0.01)
 		)
 		# Visual-only Kenney motion hardware animation (never runs headless / zero replay impact)
-		if DisplayServer.get_name() != "headless" and is_instance_valid(_move_decor):
+		if not _is_headless and visible and is_instance_valid(_move_decor):
 			if move_axis == 1:
 				if is_instance_valid(_move_conveyor) and absf(delta_pos.x) > 0.01:
 					_move_conveyor.flip_h = (delta_pos.x < 0.0)
@@ -236,7 +238,7 @@ func simulate_tick() -> bool:
 	# Crumble shake countdown — before full fall
 	if _crumble_shaking:
 		_crumble_shake_t -= delta
-		if not DisplayServer.get_name() == "headless" and is_instance_valid(_sprite):
+		if not _is_headless and is_instance_valid(_sprite):
 			var intensity := clampf(_crumble_shake_t / CRUMBLE_SHAKE_TIME, 0.1, 1.0)
 			_sprite.position.x = roundf(sin(_crumble_shake_t * 90.0) * (_vw * 0.010) * intensity)
 			_sprite.modulate = Color(1.0, 0.4 + intensity * 0.35, 0.2 + intensity * 0.2)
@@ -248,7 +250,7 @@ func simulate_tick() -> bool:
 	# Normal break fade
 	if not _breaking: return false
 	_break_timer -= delta
-	if not DisplayServer.get_name() == "headless" and is_instance_valid(_sprite):
+	if not _is_headless and is_instance_valid(_sprite):
 		var a := clampf(_break_timer / BREAK_TIME, 0.0, 1.0)
 		_sprite.modulate.a = a
 		_sprite.position.x = roundf(sin(_break_timer * 80.0) * (_vw * 0.008) * (_break_timer / BREAK_TIME))
@@ -292,7 +294,7 @@ func on_player_landed() -> void:
 		_crack_level = new_level
 		if is_instance_valid(game_manager) and game_manager.has_method("play_sfx"):
 			game_manager.call("play_sfx", "plat_crack")
-		if not DisplayServer.get_name() == "headless": _apply_crack_visual()
+		if not _is_headless: _apply_crack_visual()
 
 	if _jump_count >= MAX_JUMPS:
 		_start_break()
@@ -303,7 +305,7 @@ func on_player_left() -> void:
 
 
 func _apply_crack_visual() -> void:
-	if DisplayServer.get_name() == "headless": return
+	if _is_headless: return
 	if not is_instance_valid(_sprite): return
 	match _crack_level:
 		1:
@@ -419,7 +421,7 @@ const _DEBRIS_TEXS : Array[Texture2D] = [
 ]
 
 func _spawn_debris() -> void:
-	if DisplayServer.get_name() == "headless": return
+	if _is_headless: return
 	if _rng == null:
 		push_error("[Platform] _spawn_debris: _rng is null — debris atlandı, replay görselini bozardı")
 		return

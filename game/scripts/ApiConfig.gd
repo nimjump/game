@@ -55,8 +55,8 @@ const CONFIG_FILE_NAME := "config.cfg"
 #  robots.txt / sitemap.xml read urls.ini instead, so editing only here
 #  silently leaves the rest pointing elsewhere.
 # ════════════════════════════════════════════════════════════════════════
-const PROD_BASE     := "https://backbone.zetashare.com"    # backend API URL (urls.ini: api_base)
-const PROD_GAME_URL := "https://nimjump.zetashare.com"     # public game URL (urls.ini: game_url)
+const PROD_BASE     := "https://backjump.nimiqbase.com"    # backend API URL (urls.ini: api_base)
+const PROD_GAME_URL := "https://nimjump.nimiqbase.com"     # public game URL (urls.ini: game_url)
 const PROD_SHOP_URL := "https://shop.nimiqbase.com"        # NimShop storefront (urls.ini: shop_url)
 
 # Local-dev-only last-resort values. These are intentionally NOT "the"

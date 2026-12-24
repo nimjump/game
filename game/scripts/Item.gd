@@ -11,6 +11,10 @@ var item_type  : ItemType
 var attached_platform : Node2D = null
 var attached_offset   : Vector2 = Vector2.ZERO
 var _anim      : AnimatedSprite2D
+var _vis_node  : Node2D = null
+var _base_scale_x : float = 1.0
+var _bob_amp   : float = 0.0
+var _is_nimiq_spin : bool = false
 var _collected := false
 var _vw : float = GameConstants.VW
 var _vh : float = GameConstants.VH
@@ -19,6 +23,9 @@ var _vh : float = GameConstants.VH
 var _visual_rng : RandomNumberGenerator = RandomNumberGenerator.new()
 
 signal item_collected(type: int, points: int)
+
+static var _is_headless : bool = DisplayServer.get_name() == "headless"
+static var _sf_cache    : Dictionary = {}  # int(ItemType) + holiday flag -> SpriteFrames
 
 # [PERF] Small square texture for particle FX — generated once
 static var _fx_pixel_cache  : Dictionary = {}  # Color.to_html() -> ImageTexture
@@ -32,23 +39,6 @@ func _ready() -> void:
 	_vh = GameConstants.VH
 	collision_layer = 4
 	collision_mask  = 1
-	# DETERMINISM FIX: pickup is handled exclusively by GameManager's
-	# tick-accurate loop — _check_interactables() finds overlap with a plain
-	# AABB/circle test against the player's tick position and then manually
-	# calls _on_body_entered() (see GameManager._trigger_interactable() and
-	# _register_interactable(), which itself does `area.monitoring = false`
-	# right after every item is spawned). That means Area2D's own physics-
-	# server collision detection was never actually meant to be used for
-	# gameplay: it fires once per RENDERED FRAME, not once per simulation
-	# tick, so it's frame-rate/frame-timing dependent and can behave
-	# differently between live play and any replay or headless run.
-	# Previously this connected body_entered AND left monitoring on in
-	# _ready(), relying on GameManager to turn it back off a few lines later
-	# in every spawn path — true today, but one forgotten `monitoring = false`
-	# in a future spawn path (or any spawn order change) would silently bring
-	# back frame-based, non-deterministic pickups. Defaulting monitoring off
-	# and never connecting the signal removes that whole class of risk instead
-	# of relying on every caller remembering to disable it.
 	monitoring  = false
 	monitorable = false
 
@@ -62,7 +52,7 @@ func _ready() -> void:
 	add_to_group("items")
 
 	# Do not create any visual nodes in headless mode
-	if DisplayServer.get_name() == "headless":
+	if _is_headless:
 		visible = false
 		return
 
@@ -75,7 +65,7 @@ func setup(itype: ItemType, anim_frames: Array) -> void:
 	item_type = itype
 
 	# Skip all visual setup in headless mode
-	if DisplayServer.get_name() == "headless":
+	if _is_headless:
 		if itype == ItemType.CHEST:
 			for child in get_children():
 				if child is CollisionShape2D and child.shape is CircleShape2D:
@@ -96,27 +86,27 @@ func setup(itype: ItemType, anim_frames: Array) -> void:
 		spr.z_index = 1
 		add_child(spr)
 
-		spr.position.y = 0.0  # Sabit başlangıç — random offset replay görselini bozuyordu
-		var bob := create_tween()
-		if bob:
-			bob.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-			bob.set_loops()
-			bob.tween_property(spr, "position:y", -_vh * 0.005, 0.55).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-			bob.tween_property(spr, "position:y",  _vh * 0.005, 0.55).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-
-		_nimiq_spin_loop(spr, s, true)
+		spr.position.y = 0.0
+		_vis_node = spr
+		_base_scale_x = s
+		_bob_amp = _vh * 0.005
+		_is_nimiq_spin = true
 		return
 
 	if not is_instance_valid(_anim):
 		return
 
-	var sf := SpriteFrames.new()
-	sf.add_animation("idle")
-	sf.set_animation_loop("idle", true)
-	var anim_speed := 12.0 if itype == ItemType.MYSTERY_BOX else 6.0
-	sf.set_animation_speed("idle", anim_speed)
-	for tex in anim_frames:
-		if tex: sf.add_frame("idle", tex)
+	var sf_key := "%d_%d_%d" % [int(itype), int(NewYearTheme.enabled), anim_frames.size()]
+	var sf : SpriteFrames = _sf_cache.get(sf_key, null)
+	if sf == null:
+		sf = SpriteFrames.new()
+		sf.add_animation("idle")
+		sf.set_animation_loop("idle", true)
+		var anim_speed := 12.0 if itype == ItemType.MYSTERY_BOX else 6.0
+		sf.set_animation_speed("idle", anim_speed)
+		for tex in anim_frames:
+			if tex: sf.add_frame("idle", tex)
+		_sf_cache[sf_key] = sf
 	_anim.sprite_frames = sf
 	_anim.play("idle")
 	if anim_frames.size() > 0 and anim_frames[0]:
@@ -138,35 +128,31 @@ func setup(itype: ItemType, anim_frames: Array) -> void:
 		for child in get_children():
 			if child is CollisionShape2D and child.shape is CircleShape2D:
 				child.shape.radius = int(_vw * 0.027 * 2.05)
-	var _bob_start := 0.0  # Sabit başlangıç — random offset replay görselini bozuyordu
-	_anim.position.y = _bob_start
-	var tw := create_tween()
-	if tw:
-		tw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-		tw.set_loops()
-		tw.tween_property(_anim, "position:y", -_vh * 0.00625, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-		tw.tween_property(_anim, "position:y",  _vh * 0.00625, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_anim.position.y = 0.0
+	_vis_node = _anim
+	_base_scale_x = _anim.scale.x
+	_bob_amp = _vh * 0.00625
+	_is_nimiq_spin = false
 
 
-# ── FIX: self + spr validity check added ──────────────────────────────────
-func _nimiq_spin_loop(spr: Sprite2D, s: float, first_call: bool = false) -> void:
-	if DisplayServer.get_name() == "headless":
+## Called once per frame by GameManager._process ONLY while visible on screen.
+## Replaces 40+ infinite SceneTree Tweens + recursive coin spin lambdas.
+func update_visual_anim(t: float) -> void:
+	if _collected or _vis_node == null or not is_instance_valid(_vis_node):
 		return
-	if _collected or not is_instance_valid(self) or not is_instance_valid(spr):
-		return
-	var tw := create_tween()
-	if not tw: return
-	tw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-	if first_call:
-		tw.tween_interval(0.4)  # Sabit başlangıç gecikmesi — randf_range(0,1.5) replay görselini bozuyordu
-	tw.tween_property(spr, "scale:x", 0.0, 0.20).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
-	tw.tween_property(spr, "scale:x", s,   0.20).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	tw.tween_interval(0.55)
-	tw.tween_callback(func():
-		if not _collected and is_instance_valid(self) and is_instance_valid(spr):
-			_nimiq_spin_loop(spr, s)
-	)
-# ───────────────────────────────────────────────────────────────────────────
+	if _is_nimiq_spin:
+		_vis_node.position.y = sin(t * 5.712) * _bob_amp
+		# Reproduces the crisp 0.40s spin + 0.55s pause cycle with zero Tweens
+		var cyc := fposmod(t, 0.95)
+		if cyc < 0.20:
+			_vis_node.scale.x = _base_scale_x * cos((cyc / 0.20) * (PI * 0.5))
+		elif cyc < 0.40:
+			_vis_node.scale.x = _base_scale_x * sin(((cyc - 0.20) / 0.20) * (PI * 0.5))
+		else:
+			_vis_node.scale.x = _base_scale_x
+	else:
+		_vis_node.position.y = sin(t * 5.236) * _bob_amp
+
 
 
 func _on_body_entered(body: Node) -> void:
@@ -194,14 +180,14 @@ func _on_body_entered(body: Node) -> void:
 		pts *= 2
 	emit_signal("item_collected", int(item_type), pts)
 
-	if DisplayServer.get_name() != "headless":
+	if not _is_headless:
 		_spawn_collect_fx(pts, bool(body.get("_star_active")))
 
 	queue_free()
 
 
 func _spawn_collect_fx(pts: int, star_x2: bool = false) -> void:
-	if DisplayServer.get_name() == "headless":
+	if _is_headless:
 		return
 
 	var parent := get_parent()
@@ -280,7 +266,7 @@ func _spawn_collect_fx(pts: int, star_x2: bool = false) -> void:
 
 # [PERF] Single pixel FX texture — generated once per color
 func _get_fx_pixel(col: Color) -> ImageTexture:
-	if DisplayServer.get_name() == "headless":
+	if _is_headless:
 		return null
 	var key := col.to_html()
 	if _fx_pixel_cache.has(key):
@@ -296,7 +282,7 @@ func _get_fx_pixel(col: Color) -> ImageTexture:
 static var _ring_tex_cache : Dictionary = {}
 
 func _get_ring_tex(col: Color, ring_sz: int) -> ImageTexture:
-	if DisplayServer.get_name() == "headless":
+	if _is_headless:
 		return null
 	var key := "%s_%d" % [col.to_html(), ring_sz]
 	if _ring_tex_cache.has(key):

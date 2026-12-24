@@ -1096,18 +1096,24 @@ func _currency_label() -> String:
 func _apply_new_year_theme() -> void:
 	NewYearTheme.enabled = _ny_theme_enabled
 	_last_hud_main_type = "__refresh__"
+	if is_instance_valid(_bg_rect):
+		_bg_rect.visible = not _ny_theme_enabled
+	if is_instance_valid(_bg_rect2):
+		_bg_rect2.visible = not _ny_theme_enabled
 	if is_instance_valid(_ny_backdrop):
 		_ny_backdrop.visible = _ny_theme_enabled
 	if is_instance_valid(_ny_snow):
 		_ny_snow.visible = _ny_theme_enabled
+		_ny_snow.set_process(_ny_theme_enabled)
 	if is_instance_valid(_ny_garland):
 		_ny_garland.visible = _ny_theme_enabled
+		_ny_garland.set_process(_ny_theme_enabled and not _started)
 	if is_instance_valid(_gm) and _gm.has_method("refresh_holiday_items"):
 		_gm.call("refresh_holiday_items")
 	if is_instance_valid(_gm) and _gm.has_method("_update_powerup_hud"):
 		_gm.call("_update_powerup_hud")
 	if is_instance_valid(_player) and _player.has_method("_sync_cosmetic_anim_pose"):
-		_player.call("_sync_cosmetic_anim_pose")
+		_player.call("_sync_cosmetic_anim_pose", true)
 
 
 func _update_inventory_badge() -> void:
@@ -3242,12 +3248,13 @@ func _build_game() -> void:
 	bg_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bg_layer.add_child(bg_root)
 
-	# Bottom layer: current background (always visible)
+	# Bottom layer: current background (hidden when New Year backdrop covers screen — saves 1x full-screen overdraw!)
 	_bg_rect = TextureRect.new()
 	_bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_bg_rect.expand_mode  = TextureRect.EXPAND_IGNORE_SIZE
 	_bg_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	_bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bg_rect.visible      = not _ny_theme_enabled
 	bg_root.add_child(_bg_rect)
 
 	# Top layer: new background (fades in)
@@ -3257,6 +3264,7 @@ func _build_game() -> void:
 	_bg_rect2.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	_bg_rect2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_bg_rect2.modulate.a   = 0.0
+	_bg_rect2.visible      = not _ny_theme_enabled
 	bg_root.add_child(_bg_rect2)
 
 	# Cohesive Nordic Winter Eve New Year Backdrop (toggles cleanly via Settings)
@@ -6957,7 +6965,7 @@ func _start_bgm_if_needed() -> void:
 
 
 func play_sfx(sfx_name: String) -> void:
-	if _muted:
+	if not _audio_unlocked or _muted:
 		return
 	if OS.has_feature("web") and _js_window != null:
 		_js_window._gdPlaySfx(sfx_name)
@@ -7352,10 +7360,12 @@ func _do_start_game(forced_seed: int = 0) -> void:
 		_started = false
 		return
 
-	# Pause lobby idle tweens so hidden UI stops dirtying canvas during gameplay
+	# Pause lobby idle tweens & holiday garland so hidden UI does zero work during gameplay
 	for t in [_title_tw, _play_tw, _sel_tw, _torch_tween]:
 		if is_instance_valid(t):
 			t.pause()
+	if is_instance_valid(_ny_garland):
+		_ny_garland.set_process(false)
 
 	var tw := create_tween()
 	if tw:
@@ -8161,22 +8171,12 @@ func _restore_lobby_ui() -> void:
 		_hud.visible = false
 	if is_instance_valid(_bottom_bar):
 		_bottom_bar.visible = true
-	# BUG FIX ("watched a replay, background doesn't go back to normal in the
-	# lobby, stays wherever the replay left it — fixes itself once you press
-	# Play"): watching ANY replay (from Leaderboard, Stats, or VS — this
-	# function is the shared "return to the lobby" path all three of those
-	# funnel through, see _exit_replay_ui()'s match block below) re-runs the
-	# exact same biome-crossing code a live match uses, so
-	# transition_background() happily crossfades _bg_rect/_bg_rect2 to
-	# whatever biome that OTHER run's replay reached — nothing ever told it
-	# to go back once the replay stopped. It only looked "fixed" by pressing
-	# Play because starting a real game re-applies the background itself
-	# from scratch elsewhere, coincidentally papering over the leftover
-	# state rather than this function actually resetting it. Explicitly
-	# reapplying the player's own selected/auto background here — every time
-	# the lobby is restored, regardless of which panel sent us back here —
-	# guarantees it's never left showing a stale biome from someone else's
-	# replay (or your own, watched from Stats).
+	# Resume lobby idle animations and holiday garland
+	for t in [_title_tw, _play_tw, _sel_tw, _torch_tween]:
+		if is_instance_valid(t):
+			t.play()
+	if is_instance_valid(_ny_garland):
+		_ny_garland.set_process(_ny_theme_enabled)
 	apply_selected_background()
 
 
@@ -9168,6 +9168,12 @@ func transition_background(biome_id: String) -> void:
 	var tint := Color(1.0, 1.0, 1.0, 1.0)
 	if biome_id == "space":
 		tint = Color(0.62, 0.70, 1.0, 1.0)
+	if _ny_theme_enabled:
+		# Winter backdrop is covering the screen — store directly without wasting a fade tween
+		_bg_rect.texture   = new_tex
+		_bg_rect.modulate  = tint
+		_bg_rect2.modulate = Color(tint.r, tint.g, tint.b, 0.0)
+		return
 	_bg_rect2.texture    = new_tex
 	_bg_rect2.modulate   = Color(tint.r, tint.g, tint.b, 0.0)
 	var tw := create_tween()
@@ -9177,7 +9183,6 @@ func transition_background(biome_id: String) -> void:
 		_bg_rect.modulate  = tint
 		_bg_rect2.modulate = Color(tint.r, tint.g, tint.b, 0.0)
 	)
-	# Geçiş yaratığı kaldırıldı
 
 
 func _spawn_transition_creature(biome_id: String) -> void:
@@ -9285,16 +9290,21 @@ class _ArcBar extends Control:
 	var is_debuff: bool  = false
 	var radius   : float = 0.0
 
-	var _t_cur   : float = 5.0
+	var _t_cur       : float = 5.0
+	var _drawn_ratio : float = -1.0
 	var t_cur    : float:
 		get: return _t_cur
 		set(v):
 			_t_cur = v
-			queue_redraw()
+			var r := clampf(v / maxf(t_max, 0.001), 0.0, 1.0)
+			if absf(r - _drawn_ratio) >= 0.015 or (r <= 0.001 and _drawn_ratio > 0.0) or (r >= 0.999 and _drawn_ratio < 1.0):
+				_drawn_ratio = r
+				queue_redraw()
 
 	var _geo_th          : float = 2.6
 	var _geo_pts         : PackedVector2Array = PackedVector2Array()
 	var _geo_cum_len     : PackedFloat32Array = PackedFloat32Array()
+	var _sub_pts         : PackedVector2Array = PackedVector2Array()
 	var _geo_total_len   : float = 0.0
 	var _geo_size        : Vector2 = Vector2.ZERO
 
@@ -9334,7 +9344,7 @@ class _ArcBar extends Control:
 			var ang_to := (b + bc * cr - center).angle()
 			if ang_to < ang_from:
 				ang_to += TAU
-			var steps := 14
+			var steps := 6
 			for s in range(steps + 1):
 				var t := float(s) / float(steps)
 				var ang := ang_from + (ang_to - ang_from) * t
@@ -9365,28 +9375,28 @@ class _ArcBar extends Control:
 			var f := ratio / 0.25
 			col = Color(1.0, f * 0.78, f * 0.78, 0.96)
 
-		# Smooth continuous backing rim & track with no interior seams
-		draw_polyline(_geo_pts, Color(0.05, 0.12, 0.22, 0.48), _geo_th + 1.8, true)
-		draw_polyline(_geo_pts, Color(1.0, 1.0, 1.0, 0.22), _geo_th, true)
+		# Smooth continuous backing rim & track with no interior seams (AA disabled for WebGL2 perf)
+		draw_polyline(_geo_pts, Color(0.05, 0.12, 0.22, 0.48), _geo_th + 1.8, false)
+		draw_polyline(_geo_pts, Color(1.0, 1.0, 1.0, 0.22), _geo_th, false)
 
 		var target := _geo_total_len * ratio
 		if target <= 0.5:
 			return
-		var sub := PackedVector2Array()
-		sub.append(_geo_pts[0])
+		_sub_pts.clear()
+		_sub_pts.append(_geo_pts[0])
 		for idx in range(1, _geo_pts.size()):
 			var seg_end := _geo_cum_len[idx]
 			if seg_end <= target:
-				sub.append(_geo_pts[idx])
+				_sub_pts.append(_geo_pts[idx])
 			else:
 				var seg_start := _geo_cum_len[idx - 1]
 				var seg_len := seg_end - seg_start
 				if seg_len > 0.001:
 					var frac := clampf((target - seg_start) / seg_len, 0.0, 1.0)
-					sub.append(_geo_pts[idx - 1].lerp(_geo_pts[idx], frac))
+					_sub_pts.append(_geo_pts[idx - 1].lerp(_geo_pts[idx], frac))
 				break
-		if sub.size() >= 2:
-			draw_polyline(sub, col, _geo_th, true)
+		if _sub_pts.size() >= 2:
+			draw_polyline(_sub_pts, col, _geo_th, false)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -9394,10 +9404,13 @@ class _ArcBar extends Control:
 # ═══════════════════════════════════════════════════════════════════════
 
 class _DigitDisplay extends HBoxContainer:
-	var _digit_size : int = 0
-	var _textures   : Array[Texture2D] = []
-	var _sprites    : Array[TextureRect] = []
-	var _loaded     := false
+	var _digit_size   : int = 0
+	var _textures     : Array[Texture2D] = []
+	var _digit_widths : PackedInt32Array = PackedInt32Array()
+	var _sprites      : Array[TextureRect] = []
+	var _last_digits  : PackedInt32Array = PackedInt32Array()
+	var _last_num     : int = -1
+	var _loaded       := false
 
 	func _init(digit_height: int = 0) -> void:
 		_digit_size = digit_height
@@ -9418,41 +9431,59 @@ class _DigitDisplay extends HBoxContainer:
 		if _loaded: return
 		_loaded = true
 		_textures.clear()
+		_digit_widths.resize(10)
+		var fallback_w := maxi(int(_digit_size * 0.7), 1)
 		for i in 10:
 			var path := "res://assets/hud/hud%d.png" % i
 			if ResourceLoader.exists(path):
-				_textures.append(load(path))
+				var tex : Texture2D = load(path)
+				_textures.append(tex)
+				if tex and tex.get_height() > 0:
+					_digit_widths[i] = int(float(tex.get_width()) * (float(_digit_size) / float(tex.get_height())))
+				else:
+					_digit_widths[i] = fallback_w
 			else:
 				if DisplayServer.get_name() != "headless":
-					var fw  := maxi(int(_digit_size * 0.7), 1)
+					var fw  := fallback_w
 					var fh  := maxi(_digit_size, 1)
 					var img := Image.create(fw, fh, false, Image.FORMAT_RGBA8)
 					img.fill(Color(1, 1, 1, 0))
 					_textures.append(ImageTexture.create_from_image(img))
 				else:
 					_textures.append(null)
+				_digit_widths[i] = fallback_w
 
 	func show_number(n: int) -> void:
+		var clamped := maxi(n, 0)
+		if clamped == _last_num and _loaded:
+			return
 		if not _loaded: _load_textures()
-		var s : String = str(maxi(n, 0))
-		while _sprites.size() < s.length():
+		_last_num = clamped
+		var s : String = str(clamped)
+		var slen := s.length()
+		while _sprites.size() < slen:
 			var tr := TextureRect.new()
-			tr.stretch_mode       = TextureRect.STRETCH_SCALE
-			tr.expand_mode        = TextureRect.EXPAND_IGNORE_SIZE
+			tr.stretch_mode        = TextureRect.STRETCH_SCALE
+			tr.expand_mode         = TextureRect.EXPAND_IGNORE_SIZE
 			tr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			add_child(tr)
 			_sprites.append(tr)
+			_last_digits.append(-1)
 		for i in _sprites.size():
-			_sprites[i].visible = i < s.length()
-		for i in s.length():
+			var want_vis := i < slen
+			if _sprites[i].visible != want_vis:
+				_sprites[i].visible = want_vis
+		for i in slen:
 			var digit := s.unicode_at(i) - 48
-			var tex : Texture2D = _textures[digit] if digit < _textures.size() else null
-			var tr    := _sprites[i]
+			if digit == _last_digits[i]:
+				continue
+			_last_digits[i] = digit
+			var tex : Texture2D = _textures[digit] if digit >= 0 and digit < _textures.size() else null
+			var tr := _sprites[i]
 			tr.texture = tex
-			if tex and tex.get_height() > 0:
-				var scale_f := float(_digit_size) / float(tex.get_height())
-				var w       := int(tex.get_width() * scale_f)
-				tr.custom_minimum_size = Vector2(w, _digit_size)
-				tr.size               = Vector2(w, _digit_size)
-			else:
-				tr.custom_minimum_size
+			var w : int = _digit_widths[digit] if digit >= 0 and digit < _digit_widths.size() else maxi(int(_digit_size * 0.7), 1)
+			var sz := Vector2(w, _digit_size)
+			if tr.custom_minimum_size != sz:
+				tr.custom_minimum_size = sz
+				tr.size = sz
+
