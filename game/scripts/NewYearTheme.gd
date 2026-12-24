@@ -470,7 +470,7 @@ class Garland extends Control:
 					draw_circle(pt + Vector2(0.0, 2.0), r_bough, Color(0.07, 0.34, 0.25, 0.94))
 					draw_circle(pt + Vector2(0.0, -1.0), r_bough * 0.65, Color(0.11, 0.52, 0.38, 0.92))
 
-			draw_polyline(wire_pts, Color(0.05, 0.22, 0.16, 0.95), 2.0, false)
+			draw_polyline(wire_pts, Color(0.05, 0.22, 0.16, 0.95), 2.0, true)
 
 			# Cute red bow + golden bells at center-top (x = 0.5*w)
 			var cx : float = w * 0.5
@@ -483,8 +483,8 @@ class Garland extends Control:
 			])
 			draw_colored_polygon(bow_l, Color(0.86, 0.14, 0.18))
 			draw_colored_polygon(bow_r, Color(0.86, 0.14, 0.18))
-			draw_line(Vector2(cx - 3.0, cy + 3.0), Vector2(cx - 9.5, cy + 16.0), Color(0.76, 0.11, 0.16), 3.2, false)
-			draw_line(Vector2(cx + 3.0, cy + 3.0), Vector2(cx + 9.5, cy + 16.0), Color(0.76, 0.11, 0.16), 3.2, false)
+			draw_line(Vector2(cx - 3.0, cy + 3.0), Vector2(cx - 9.5, cy + 16.0), Color(0.76, 0.11, 0.16), 3.2, true)
+			draw_line(Vector2(cx + 3.0, cy + 3.0), Vector2(cx + 9.5, cy + 16.0), Color(0.76, 0.11, 0.16), 3.2, true)
 			if dot_tex != null:
 				draw_texture_rect(dot_tex, Rect2(cx - 5.2, cy - 5.2, 10.4, 10.4), false, Color(0.95, 0.22, 0.24, 1.0))
 				draw_texture_rect(dot_tex, Rect2(cx - 6.8, cy + 3.8, 6.8, 6.8), false, Color(1.0, 0.82, 0.24, 1.0))

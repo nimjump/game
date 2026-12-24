@@ -214,8 +214,8 @@ class _MagnetAuraOverlay extends Node2D:
 			var r : float = 25.0 + float(ring_i) * 8.0 + sin(t * 5.0 + float(ring_i)) * 2.0
 			var a0 : float = t * (2.8 if ring_i == 0 else -2.2) + float(ring_i) * PI
 			var col : Color = Color(0.28, 0.92, 1.0, 0.72) if ring_i == 0 else Color(1.0, 0.32, 0.72, 0.65)
-			draw_arc(Vector2.ZERO, r, a0, a0 + 1.25, 10, col, 2.4, false)
-			draw_arc(Vector2.ZERO, r, a0 + PI, a0 + PI + 1.25, 10, col, 2.4, false)
+			draw_arc(Vector2.ZERO, r, a0, a0 + 1.25, 16, col, 2.4, true)
+			draw_arc(Vector2.ZERO, r, a0 + PI, a0 + PI + 1.25, 16, col, 2.4, true)
 
 class _SpeedStreakOverlay extends Node2D:
 	var active_time : float = 0.0
@@ -234,7 +234,7 @@ class _SpeedStreakOverlay extends Node2D:
 				Vector2(bx + dir_sign * 7.0, by),
 				Vector2(bx, by + 4.0),
 			])
-			draw_polyline(pts, col, 2.4, false)
+			draw_polyline(pts, col, 2.4, true)
 
 var _drunk_ghost_timer := 0.0
 const DRUNK_GHOST_INTERVAL := 0.08   

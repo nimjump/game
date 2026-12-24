@@ -751,7 +751,7 @@ func _run_one_tick() -> void:
 				return  # Replay log ended cleanly
 		_boss_manager.simulate_boss_tick(boss_rdir, _last_tick_fire)
 		_powerup_hud_tick += 1
-		if _powerup_hud_tick >= 3:
+		if _powerup_hud_tick >= 2:
 			_powerup_hud_tick = 0
 			_update_powerup_hud()
 		# Run divergence check during boss ticks too so live vs replay stays 0-drift verified
@@ -1128,10 +1128,9 @@ func _simulate_gm_tick() -> void:
 					print("[FALL_OFF] tick=%d score=%d cam_y=%.1f player=(%.1f,%.1f) vel_y=%.1f nearest=(%.1f,%.1f) dist=%.1f xoverlap_y=%.1f xoverlap_dist=%.1f" % [_replay_tick, score, _sim_cam_y, player.position.x, player.position.y, player.velocity.y, nearest_plat_x, nearest_plat_y, nearest_plat_dist, xoverlap_plat_y, xoverlap_plat_dist])
 				player.die()
 
-	# Powerup HUD: 60 tick'ten 3'te bir güncelle = 20 FPS
-	# queue_redraw her tick tetiklenirse gereksiz draw call — 20 FPS yeterince smooth
+	# Powerup HUD: 60 tick'ten 2'de bir güncelle = 30 FPS (pürüzsüz geri sayım)
 	_powerup_hud_tick += 1
-	if _powerup_hud_tick >= 3:
+	if _powerup_hud_tick >= 2:
 		_powerup_hud_tick = 0
 		_update_powerup_hud()
 	_manage_platforms()

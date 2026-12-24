@@ -9305,7 +9305,7 @@ class _ArcBar extends Control:
 		set(v):
 			_t_cur = v
 			var r := clampf(v / maxf(t_max, 0.001), 0.0, 1.0)
-			if absf(r - _drawn_ratio) >= 0.015 or (r <= 0.001 and _drawn_ratio > 0.0) or (r >= 0.999 and _drawn_ratio < 1.0):
+			if absf(r - _drawn_ratio) >= 0.003 or (r <= 0.001 and _drawn_ratio > 0.0) or (r >= 0.999 and _drawn_ratio < 1.0):
 				_drawn_ratio = r
 				queue_redraw()
 
@@ -9352,7 +9352,7 @@ class _ArcBar extends Control:
 			var ang_to := (b + bc * cr - center).angle()
 			if ang_to < ang_from:
 				ang_to += TAU
-			var steps := 6
+			var steps := 16
 			for s in range(steps + 1):
 				var t := float(s) / float(steps)
 				var ang := ang_from + (ang_to - ang_from) * t
@@ -9383,9 +9383,9 @@ class _ArcBar extends Control:
 			var f := ratio / 0.25
 			col = Color(1.0, f * 0.78, f * 0.78, 0.96)
 
-		# Smooth continuous backing rim & track with no interior seams (AA disabled for WebGL2 perf)
-		draw_polyline(_geo_pts, Color(0.05, 0.12, 0.22, 0.48), _geo_th + 1.8, false)
-		draw_polyline(_geo_pts, Color(1.0, 1.0, 1.0, 0.22), _geo_th, false)
+		# Smooth antialiased continuous backing rim & track
+		draw_polyline(_geo_pts, Color(0.05, 0.12, 0.22, 0.48), _geo_th + 1.8, true)
+		draw_polyline(_geo_pts, Color(1.0, 1.0, 1.0, 0.22), _geo_th, true)
 
 		var target := _geo_total_len * ratio
 		if target <= 0.5:
@@ -9404,7 +9404,7 @@ class _ArcBar extends Control:
 					_sub_pts.append(_geo_pts[idx - 1].lerp(_geo_pts[idx], frac))
 				break
 		if _sub_pts.size() >= 2:
-			draw_polyline(_sub_pts, col, _geo_th, false)
+			draw_polyline(_sub_pts, col, _geo_th, true)
 
 
 # ═══════════════════════════════════════════════════════════════════════

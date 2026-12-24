@@ -101,7 +101,7 @@ class _BossPortalVisual extends Node2D:
 		for s in 4:
 			var sa := star_rot + float(s) * (PI * 0.5)
 			var tip := Vector2(cos(sa), sin(sa)) * star_r
-			draw_line(Vector2.ZERO, tip, Color(1.0, 0.98, 0.85, 0.82), 1.8, false)
+			draw_line(Vector2.ZERO, tip, Color(1.0, 0.98, 0.85, 0.82), 1.8, true)
 
 		for m in 8:
 			var ang := anim_t * 2.1 + float(m) * (TAU / 8.0)
@@ -133,15 +133,15 @@ class _BossPortalVisual extends Node2D:
 		for i in segs + 1:
 			var a := (TAU * float(i)) / float(segs)
 			pts[i] = Vector2(cos(a) * rx, sin(a) * ry)
-		draw_polyline(pts, col, width, false)
+		draw_polyline(pts, col, width, true)
 
-	func _draw_ellipse_arc(rx: float, ry: float, a_from: float, a_to: float, col: Color, width: float, segs: int = 12) -> void:
+	func _draw_ellipse_arc(rx: float, ry: float, a_from: float, a_to: float, col: Color, width: float, segs: int = 16) -> void:
 		var pts := PackedVector2Array()
 		pts.resize(segs + 1)
 		for i in segs + 1:
 			var a := lerpf(a_from, a_to, float(i) / float(segs))
 			pts[i] = Vector2(cos(a) * rx, sin(a) * ry)
-		draw_polyline(pts, col, width, false)
+		draw_polyline(pts, col, width, true)
 
 
 # ── Boss Energy Shield Renderer (Active During Minion Waves) ──────
@@ -156,11 +156,11 @@ class _BossShieldVisual extends Node2D:
 		draw_circle(Vector2.ZERO, r, base_col)
 		# Crisp glowing outer ring + rotating shield arcs
 		var rim_col := Color(0.45, 0.96, 1.0, 0.90) if hit_flash <= 0.05 else Color(1.0, 1.0, 1.0, 0.98)
-		draw_arc(Vector2.ZERO, r, 0.0, TAU, 28, rim_col, 3.6, false)
-		draw_arc(Vector2.ZERO, r * 0.88, anim_t * 2.4, anim_t * 2.4 + 1.5, 14, Color(1.0, 0.96, 0.65, 0.85), 2.5, false)
-		draw_arc(Vector2.ZERO, r * 0.88, anim_t * 2.4 + PI, anim_t * 2.4 + PI + 1.5, 14, Color(1.0, 0.96, 0.65, 0.85), 2.5, false)
-		draw_arc(Vector2.ZERO, r * 1.09, -anim_t * 3.1, -anim_t * 3.1 + 1.1, 12, Color(0.55, 0.92, 1.0, 0.55), 2.0, false)
-		draw_arc(Vector2.ZERO, r * 1.09, -anim_t * 3.1 + PI, -anim_t * 3.1 + PI + 1.1, 12, Color(0.55, 0.92, 1.0, 0.55), 2.0, false)
+		draw_arc(Vector2.ZERO, r, 0.0, TAU, 36, rim_col, 3.6, true)
+		draw_arc(Vector2.ZERO, r * 0.88, anim_t * 2.4, anim_t * 2.4 + 1.5, 18, Color(1.0, 0.96, 0.65, 0.85), 2.5, true)
+		draw_arc(Vector2.ZERO, r * 0.88, anim_t * 2.4 + PI, anim_t * 2.4 + PI + 1.5, 18, Color(1.0, 0.96, 0.65, 0.85), 2.5, true)
+		draw_arc(Vector2.ZERO, r * 1.09, -anim_t * 3.1, -anim_t * 3.1 + 1.1, 16, Color(0.55, 0.92, 1.0, 0.55), 2.0, true)
+		draw_arc(Vector2.ZERO, r * 1.09, -anim_t * 3.1 + PI, -anim_t * 3.1 + PI + 1.1, 16, Color(0.55, 0.92, 1.0, 0.55), 2.0, true)
 
 
 # ── Compact World-Space Floating Boss HP + Shield Callout ─────────
@@ -229,8 +229,8 @@ class _ArenaTetherOverlay extends Node2D:
 			var mp : Vector2 = minion_pos[mi]
 			var pulse := 0.55 + 0.45 * sin(anim_t * 7.5 + float(mi) * 1.4)
 			# Soft outer glow beam + sharp inner core
-			draw_line(boss_pos, mp, Color(0.22, 0.85, 1.0, 0.26 * pulse), 8.0, false)
-			draw_line(boss_pos, mp, Color(0.70, 0.98, 1.0, 0.85 * pulse), 2.6, false)
+			draw_line(boss_pos, mp, Color(0.22, 0.85, 1.0, 0.26 * pulse), 8.0, true)
+			draw_line(boss_pos, mp, Color(0.70, 0.98, 1.0, 0.85 * pulse), 2.6, true)
 			# Traveling energy pulse orb along beam (minion -> boss)
 			var u := fmod(anim_t * 1.45 + float(mi) * 0.37, 1.0)
 			var orb_p := mp.lerp(boss_pos, u)
@@ -239,9 +239,9 @@ class _ArenaTetherOverlay extends Node2D:
 			# Target reticle ring around each Minion so player knows to shoot/stomp it
 			var rr := 31.0 + sin(anim_t * 6.5 + float(mi)) * 2.5
 			var rot := anim_t * 2.1 + float(mi)
-			draw_arc(mp, rr, rot, rot + 1.15, 10, Color(0.32, 0.94, 1.0, 0.88), 2.4, false)
-			draw_arc(mp, rr, rot + PI, rot + PI + 1.15, 10, Color(0.32, 0.94, 1.0, 0.88), 2.4, false)
-			draw_arc(mp, rr * 0.86, -rot * 1.3, -rot * 1.3 + 0.9, 8, Color(1.0, 0.88, 0.35, 0.78), 1.8, false)
+			draw_arc(mp, rr, rot, rot + 1.15, 14, Color(0.32, 0.94, 1.0, 0.88), 2.4, true)
+			draw_arc(mp, rr, rot + PI, rot + PI + 1.15, 14, Color(0.32, 0.94, 1.0, 0.88), 2.4, true)
+			draw_arc(mp, rr * 0.86, -rot * 1.3, -rot * 1.3 + 0.9, 10, Color(1.0, 0.88, 0.35, 0.78), 1.8, true)
 
 
 var _gm       : Node2D = null
