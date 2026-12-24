@@ -423,7 +423,8 @@ func (s *Store) batchNicknames(playerIDs []string) map[string]string {
 func (s *Store) RankMapForPeriod(periodType, period string) map[string]int {
 	entries := s.getRankedLeaderboardSummaries(periodType, period)
 	ranks := make(map[string]int, len(entries))
-	for i, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		pid := e.PlayerID
 		if pid == "" {
 			pid = e.SessionID
@@ -439,7 +440,8 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 
 	selfIdx := -1
 	if selfPlayerID != "" {
-		for i, e := range entries {
+		for i := range entries {
+			e := &entries[i]
 			pid := e.PlayerID
 			if pid == "" {
 				pid = e.SessionID
@@ -464,7 +466,8 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 	}
 
 	pidSet := make([]string, 0, len(paged)+1)
-	for _, e := range paged {
+	for i := range paged {
+		e := &paged[i]
 		pid := e.PlayerID
 		if pid == "" {
 			pid = e.SessionID
@@ -494,7 +497,8 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 	}
 
 	out := make([]LBEntry, len(paged))
-	for i, e := range paged {
+	for i := range paged {
+		e := &paged[i]
 		pid := e.PlayerID
 		if pid == "" {
 			pid = e.SessionID
@@ -512,7 +516,7 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 	}
 
 	if selfIdx >= 0 {
-		se := entries[selfIdx]
+		se := &entries[selfIdx]
 		selfEntry := LBEntry{
 			Rank:     selfIdx + 1,
 			PlayerID: se.PlayerID,
@@ -530,8 +534,8 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 			IsSelf:      true,
 		}
 		inPage := false
-		for _, o := range out {
-			if o.PlayerID == selfEntry.PlayerID {
+		for i := range out {
+			if out[i].PlayerID == selfEntry.PlayerID {
 				inPage = true
 				break
 			}
@@ -571,7 +575,8 @@ func (s *Store) SnapshotWinners(periodType, period string) (*models.PeriodWinner
 	prizeList := []float64{prizes.First, prizes.Second, prizes.Third}
 
 	winners := make([]models.WinnerEntry, len(entries))
-	for i, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		prize := 0.0
 		if i < len(prizeList) {
 			prize = prizeList[i]
