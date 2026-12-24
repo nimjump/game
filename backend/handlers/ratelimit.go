@@ -24,7 +24,7 @@ const (
 	burstMult       = 3.0  // instant burst: rate * burstMult (tolerance for short spikes)
 	cleanupTTL      = 5 * time.Minute
 	rlShardCount    = 64
-	maxShardBuckets = 8192
+	maxShardBuckets = 1024
 
 	loginRate      = 0.2 // 1 attempt per 5s sustained
 	loginBurstMult = 5.0 // small burst tolerance for a real admin mistyping their password

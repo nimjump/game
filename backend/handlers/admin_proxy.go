@@ -26,10 +26,12 @@ import (
 )
 
 var adminProxyClient = &fasthttp.Client{
-	MaxConnsPerHost:     64,
+	MaxConnsPerHost:     16,
+	ReadBufferSize:      4 * 1024,
+	WriteBufferSize:     4 * 1024,
 	ReadTimeout:         15 * time.Second,
 	WriteTimeout:        15 * time.Second,
-	MaxIdleConnDuration: 30 * time.Second,
+	MaxIdleConnDuration: 15 * time.Second,
 }
 
 // adminPort — port the Next.js admin app listens on. Must match ADMIN_PORT

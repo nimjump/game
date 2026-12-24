@@ -339,7 +339,7 @@ func (s *Store) getRankedLeaderboardSummaries(periodType, period string) []Sessi
 	}
 	s.lbCacheMu.RUnlock()
 
-	all := s.ListSummaries(false, 0)
+	all := s.listSummariesUnsorted(false)
 	startTs, endTs := s.periodBoundsForType(periodType, period)
 
 	// Keep only an index per player. Session summaries contain several strings.
@@ -378,7 +378,7 @@ func (s *Store) getRankedLeaderboardSummaries(periodType, period string) []Sessi
 	})
 
 	s.lbCacheMu.Lock()
-	if s.lbCache == nil || len(s.lbCache) >= 32 {
+	if s.lbCache == nil || len(s.lbCache) >= 8 {
 		s.lbCache = make(map[string]lbCacheEntry)
 	}
 	s.lbCache[cacheKey] = lbCacheEntry{

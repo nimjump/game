@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,20 +87,17 @@ func VerifyNimiqSignature(message, publicKeyHex, signatureHex string) error {
 		return fmt.Errorf("invalid_signature_length: %d", len(sigBytes))
 	}
 
-	pubKey := ed25519.PublicKey(pubKeyBytes)
-	msgBytes := []byte(message)
-
 	// Nimiq Mini App SDK signing format:
 	// sha256("\x16Nimiq Signed Message:\n" + decimal_string(len(msg)) + msg)
-	prefix := []byte("\x16Nimiq Signed Message:\n")
-	lenStr := []byte(fmt.Sprintf("%d", len(msgBytes)))
-	var data []byte
-	data = append(data, prefix...)
-	data = append(data, lenStr...)
-	data = append(data, msgBytes...)
-	hash := sha256.Sum256(data)
+	h := sha256.New()
+	h.Write([]byte("\x16Nimiq Signed Message:\n"))
+	var lenBuf [20]byte
+	h.Write(strconv.AppendInt(lenBuf[:0], int64(len(message)), 10))
+	h.Write([]byte(message))
+	var hash [sha256.Size]byte
+	h.Sum(hash[:0])
 
-	if ed25519.Verify(pubKey, hash[:], sigBytes) {
+	if ed25519.Verify(ed25519.PublicKey(pubKeyBytes), hash[:], sigBytes) {
 		return nil
 	}
 	return fmt.Errorf("signature_mismatch")
@@ -130,7 +128,7 @@ func (s *Store) NewGuestPlayerID() string {
 
 const (
 	authSessionCacheTTL = 30 * time.Second
-	maxAuthSessionCache = 16384
+	maxAuthSessionCache = 2048
 )
 
 func (s *Store) CreateSession(playerID, nimiqAddress, deviceID string) (*models.AuthSession, error) {

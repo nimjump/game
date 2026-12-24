@@ -28,7 +28,7 @@ const (
 	keyPlayerIPPfx         = "playerip:" // + playerID + "\x00" + ip
 	keyIPGeoPfx            = "ipgeo:"    // + ip
 	playerIPDebounceWindow = 5 * time.Minute
-	maxPlayerIPThrottle    = 32768
+	maxPlayerIPThrottle    = 4096
 )
 
 type PlayerIPRecord struct {

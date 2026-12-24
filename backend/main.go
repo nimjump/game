@@ -417,13 +417,13 @@ func main() {
 	server := &fasthttp.Server{
 		Handler:         corsMiddleware(r.Handler),
 		Name:            "nimjump",
-		Concurrency:     64 * 1024, // max concurrent connections
-		ReadBufferSize:  8 * 1024,  // 8KB — sufficient for small JSON requests
-		WriteBufferSize: 8 * 1024,
+		Concurrency:     4 * 1024, // max concurrent connections
+		ReadBufferSize:  4 * 1024, // 4KB — sufficient for small JSON requests
+		WriteBufferSize: 4 * 1024,
 		ReadTimeout:     10 * time.Second,
 		WriteTimeout:    30 * time.Second, // replay submit can be large
-		IdleTimeout:     60 * time.Second,
-		MaxConnsPerIP:   256,
+		IdleTimeout:     30 * time.Second,
+		MaxConnsPerIP:   128,
 		MaxRequestsPerConn: 1000,
 		// 250MB — big enough for admin replay-binary uploads (Godot .exe export
 		// can be 100MB+). Public routes (submit etc.) validate their own much
@@ -555,7 +555,7 @@ func corsMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 					ctx.Response.Header.Set("Access-Control-Allow-Origin", origin)
 					ctx.Response.Header.Set("Access-Control-Allow-Credentials", "true")
 				}
-				if string(ctx.Method()) != "OPTIONS" && path != "/backend/client-log" {
+				if !ctx.IsOptions() && path != "/backend/client-log" {
 					ts := string(ctx.QueryArgs().Peek("app_ts"))
 					sig := string(ctx.QueryArgs().Peek("app_sig"))
 					switch handlers.VerifyAppSignature(path, ts, sig) {
@@ -577,7 +577,7 @@ func corsMiddleware(next fasthttp.RequestHandler) fasthttp.RequestHandler {
 		ctx.Response.Header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
 		ctx.Response.Header.Set("Pragma", "no-cache")
 
-		if string(ctx.Method()) == "OPTIONS" {
+		if ctx.IsOptions() {
 			ctx.SetStatusCode(204)
 			return
 		}

@@ -290,8 +290,8 @@ func (s *Store) BackfillPlayerRegistry() {
 	existing := s.ListPlayerRegistry()
 	toSeed := map[string]int64{}
 
-	// 1. Live sessions (lightweight summary decode avoids allocating replay logs)
-	for _, sess := range s.ListSummaries(false, 0) {
+	// 1. Live sessions (lightweight summary decode avoids allocating replay logs or sorting)
+	for _, sess := range s.listSummariesUnsorted(false) {
 		if sess.PlayerID == "" {
 			continue
 		}
@@ -520,9 +520,9 @@ type SessionSummary struct {
 	ReplayError    string              `json:"replay_error"`
 }
 
-// ListSummaries — returns lightweight session summaries sorted by ServerScore
-// descending without decoding large base64 replay logs.
-func (s *Store) ListSummaries(onlyFlagged bool, limit int) []SessionSummary {
+// listSummariesUnsorted scans lightweight session summaries without sorting,
+// used by callers that filter/aggregate/sort themselves.
+func (s *Store) listSummariesUnsorted(onlyFlagged bool) []SessionSummary {
 	out := []SessionSummary{}
 	_ = s.db.View(func(txn *badger.Txn) error {
 		pfx := []byte("s:")
@@ -547,6 +547,13 @@ func (s *Store) ListSummaries(onlyFlagged bool, limit int) []SessionSummary {
 		}
 		return nil
 	})
+	return out
+}
+
+// ListSummaries — returns lightweight session summaries sorted by ServerScore
+// descending without decoding large base64 replay logs.
+func (s *Store) ListSummaries(onlyFlagged bool, limit int) []SessionSummary {
+	out := s.listSummariesUnsorted(onlyFlagged)
 	slices.SortFunc(out, func(a, b SessionSummary) int {
 		if a.ServerScore > b.ServerScore {
 			return -1
