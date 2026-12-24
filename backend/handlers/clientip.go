@@ -39,6 +39,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -152,6 +153,7 @@ func isCloudflareIP(ip net.IP) bool {
 //     IP list hasn't been fetched successfully yet) — use RemoteIP()
 //     directly. Headers are NOT trusted in this branch since anyone can
 //     forge them.
+//
 // isTrustedProxy returns true only when the direct TCP peer is Cloudflare's
 // edge or loopback (local cloudflared / reverse proxy). Forwarded headers from
 // untrusted peers are ignored to prevent IP and Host spoofing.
@@ -163,9 +165,22 @@ func isTrustedProxy(ctx *fasthttp.RequestCtx) bool {
 	return isCloudflareIP(peer) || peer.IsLoopback()
 }
 
+// Only a deployment-configured, exact tunnel peer may supply the Cloudflare
+// client IP. Do not extend host, scheme or X-Forwarded-For trust to this peer.
+var tunnelPeer = net.ParseIP(os.Getenv("NIMJUMP_TUNNEL_PEER"))
+
 func realClientIP(ctx *fasthttp.RequestCtx) string {
 	peer := ctx.RemoteIP()
 
+	if tunnelPeer != nil && peer.Equal(tunnelPeer) {
+		raw := ctx.Request.Header.Peek("CF-Connecting-IP")
+		if len(raw) <= 45 {
+			if ip := net.ParseIP(strings.TrimSpace(string(raw))); ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+				return ip.String()
+			}
+		}
+		return peer.String()
+	}
 	if isTrustedProxy(ctx) {
 		if cf := strings.TrimSpace(string(ctx.Request.Header.Peek("CF-Connecting-IP"))); cf != "" {
 			if parsed := net.ParseIP(cf); parsed != nil {
