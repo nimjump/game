@@ -26,6 +26,7 @@ func (s *Server) handleAuthChallenge(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	log.Printf("[AUTH] challenge issued chal=%s exp=%d", redactPrefix(challenge.Challenge, 16), challenge.ExpiresAt)
+	ctx.Response.Header.Set("Cache-Control", "private, no-store")
 	writeJSON(ctx, 200, challenge)
 }
 
@@ -275,6 +276,7 @@ func (s *Server) handleAuthSession(ctx *fasthttp.RequestCtx) {
 			}
 		}
 		if sess, err := s.Store.GetSession(tok); err == nil && sess != nil && time.Now().Unix() <= sess.ExpiresAt {
+			if ip := realClientIP(ctx); ip != "" { _ = s.Store.RecordPlayerIP(sess.PlayerID, ip) }
 			_, _ = s.Store.GetOrInitInventory(sess.PlayerID)
 			if req.Nickname != "" {
 				if pn, _ := s.Store.GetNickname(sess.PlayerID); pn == nil || pn.Nickname == "" {

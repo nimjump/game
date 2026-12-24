@@ -93,10 +93,33 @@ var _verify_401_retries := 0
 var _restoring_session := false
 
 
+# Hub must open in the Play gesture, especially on Safari. Prepare a
+# single-use challenge in the lobby without opening the wallet.
+var _hub_challenge := ""
+var _hub_challenge_at := 0
+
+func _prepare_hub_challenge() -> void:
+	if not OS.has_feature("web") or auth_verified or _signing_in_progress: return
+	if bool(JavaScriptBridge.eval("window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : false", true)): return
+	var http := HTTPRequest.new()
+	add_child(http)
+	http.timeout = 8.0
+	http.request_completed.connect(func(result, code, _headers, body):
+		http.queue_free()
+		if auth_verified or _signing_in_progress or code != 200 or result != HTTPRequest.RESULT_SUCCESS: return
+		var data = JSON.parse_string(body.get_string_from_utf8())
+		if data is Dictionary and data.get("challenge") is String:
+			_hub_challenge = data["challenge"]
+			_hub_challenge_at = Time.get_ticks_msec()
+	)
+	if http.request(ApiConfig.sign_url(BACKEND_URL + "/backend/auth/challenge")) != OK:
+		http.queue_free()
+
 func _ready() -> void:
 	if OS.has_feature("web"):
 		# Check for existing token in localStorage first
 		_try_restore_session()
+		call_deferred("_prepare_hub_challenge")
 		# _poll() is no longer called from _ready(), but from Main._build_game()
 	else:
 		# Editor fallback
@@ -363,12 +386,16 @@ func _fail_sign_auth(reason: String) -> void:
 ## full page reload. Worst-case legitimate duration is challenge fetch
 ## (<=8s) + wallet sign (<=60s) + verify (<=10s) — 100s gives a safe margin
 ## above that.
+var _sign_generation := 0
+
 func _arm_signing_watchdog() -> void:
-	var t := get_tree().create_timer(100.0)
+	_sign_generation += 1
+	var generation := _sign_generation
+	var t := get_tree().create_timer(115.0)
 	t.timeout.connect(func():
-		if _signing_in_progress:
+		if generation == _sign_generation and _signing_in_progress:
 			push_warning("[NimiqBridge] _signing_in_progress watchdog fired — force-clearing stuck lock")
-			_signing_in_progress = false
+			_fail_sign_auth("sign_timeout")
 	)
 
 
@@ -419,7 +446,12 @@ func do_web_sign_auth() -> void:
 	_silent_sign_attempt  = false  # web sign-in is never silent/background — see doc comment above
 	_current_auth_source  = "web"
 	_arm_signing_watchdog()
-	_fetch_challenge_then(func(challenge: String): _hub_sign_and_verify(challenge))
+	var prepared := _hub_challenge
+	_hub_challenge = ""
+	if prepared != "" and Time.get_ticks_msec() - _hub_challenge_at < 150000:
+		_hub_sign_and_verify(prepared)
+	else:
+		_fetch_challenge_then(func(challenge: String): _hub_sign_and_verify(challenge))
 
 
 ## Shared challenge-fetch step for both sign paths above (_do_sign_auth's
