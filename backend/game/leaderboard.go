@@ -342,8 +342,10 @@ func (s *Store) getRankedLeaderboardSummaries(periodType, period string) []Sessi
 	all := s.ListSummaries(false, 0)
 	startTs, endTs := s.periodBoundsForType(periodType, period)
 
-	best := make(map[string]SessionSummary, len(all))
-	for _, sess := range all {
+	// Keep only an index per player. Session summaries contain several strings.
+	best := make(map[string]int, len(all))
+	for i := range all {
+		sess := &all[i]
 		// ServerScore <= 0 (never verified / real anti-cheat catch) excludes an entry;
 		// Flagged score-mismatch with ServerScore > 0 stays eligible for verified rankings.
 		if sess.ServerScore <= 0 {
@@ -356,14 +358,14 @@ func (s *Store) getRankedLeaderboardSummaries(periodType, period string) []Sessi
 		if pid == "" {
 			pid = sess.SessionID
 		}
-		if prev, ok := best[pid]; !ok || sess.ServerScore > prev.ServerScore {
-			best[pid] = sess
+		if prev, ok := best[pid]; !ok || sess.ServerScore > all[prev].ServerScore {
+			best[pid] = i
 		}
 	}
 
 	entries := make([]SessionSummary, 0, len(best))
-	for _, sess := range best {
-		entries = append(entries, sess)
+	for _, i := range best {
+		entries = append(entries, all[i])
 	}
 	slices.SortFunc(entries, func(a, b SessionSummary) int {
 		if a.ServerScore > b.ServerScore {
@@ -512,9 +514,9 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 	if selfIdx >= 0 {
 		se := entries[selfIdx]
 		selfEntry := LBEntry{
-			Rank:        selfIdx + 1,
-			PlayerID:    se.PlayerID,
-			Nickname:    resolveNick(func() string {
+			Rank:     selfIdx + 1,
+			PlayerID: se.PlayerID,
+			Nickname: resolveNick(func() string {
 				if se.PlayerID != "" {
 					return se.PlayerID
 				}
