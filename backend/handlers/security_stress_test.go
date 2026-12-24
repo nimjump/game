@@ -265,18 +265,16 @@ func TestDualModeStoreVsNimiqPayAndChests(t *testing.T) {
 func TestReviveReplayStrictlyDisabled(t *testing.T) {
 	_, r, store, _ := setupTestServer(t)
 
-	// Create Store user
-	var authCtx fasthttp.RequestCtx
-	authCtx.SetRemoteAddr(&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 12000})
-	authCtx.Request.SetRequestURI("/backend/auth/session")
-	authCtx.Request.Header.SetMethod(http.MethodPost)
-	authCtx.Request.SetBodyString(`{"nickname":"ReplayGuard"}`)
-	r.Handler(&authCtx)
-	var authResp struct {
-		Token    string `json:"token"`
-		PlayerID string `json:"player_id"`
+	// Create authenticated wallet user (guest submits are intentionally skipped)
+	walletPID := "NQ07 0000 0000 0000 0000 0000 0000 0000 0003"
+	sess, err := store.CreateSession(walletPID, "", "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
 	}
-	_ = json.Unmarshal(authCtx.Response.Body(), &authResp)
+	authResp := struct {
+		Token    string
+		PlayerID string
+	}{Token: sess.Token, PlayerID: walletPID}
 
 	// Helper to POST /backend/submit
 	postSubmit := func(sid, seed, exp, sig string, rawLog []byte, ticks int, port int) (int, map[string]any) {

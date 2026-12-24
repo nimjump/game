@@ -1994,11 +1994,7 @@ func _on_auth_failed(reason: String) -> void:
 	if not OS.has_feature("web") and _auth_token == "":
 		_ensure_backend_session()
 	_sync_panels()
-	if OS.has_feature("web") and bool(JavaScriptBridge.eval("!!(window.nimiqPay || window.nimiq)", true)):
-		if _play_waiting_for_auth:
-			var toast := Toast.get_instance()
-			if toast: toast.show_toast("Nimiq Pay sign-in incomplete. Tap Play to retry.", Toast.Kind.WARN)
-		return
+	# Allow guest play fallback even inside Nimiq Pay when user cancels/rejects sign-in.
 	# Any auth failure — including offline/network errors (challenge_fetch_failed,
 	# verify_failed_*, challenge_parse_failed, etc.) — must still let the player
 	# play. Previously only "no_provider"/"user_rejected" started the game, so
@@ -2123,7 +2119,8 @@ func _on_auth_failed(reason: String) -> void:
 		_auth_failed_retry_done = false
 		var _start_as_guest := func():
 			if _started or _auth_token != "": return
-			_ensure_backend_session()
+			# Guest plays 100% locally with zero backend session/seed/submit calls
+			# so guests are never blocked by server errors and never saved to DB.
 			_started = true
 			_block_lb_replay = true
 			if is_instance_valid(_leaderboard_panel): _leaderboard_panel.hide_panel()

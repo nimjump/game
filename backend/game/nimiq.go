@@ -756,6 +756,21 @@ func (s *Store) attemptSend(reward *models.PendingReward) {
 	}
 	defer sendingRewards.Delete(reward.ID)
 
+	// BUG FIX (live double-pay race): re-check persisted status from BadgerDB
+	// before broadcasting so a second queued copy from StartRetryLoop never
+	// broadcasts a duplicate on-chain transaction.
+	if fresh, ferr := s.GetReward(reward.ID); ferr == nil {
+		if fresh == nil {
+			log.Printf("[REWARD] id=%s was deleted before dispatch — skipping", reward.ID)
+			return
+		}
+		if fresh.Status == models.RewardSent || fresh.Status == models.RewardSkipped {
+			log.Printf("[REWARD] id=%s already %s (tx=%s) — skipping duplicate queued copy", reward.ID, fresh.Status, fresh.TxHash)
+			return
+		}
+		*reward = *fresh
+	}
+
 	reward.Attempts++
 	reward.LastAttempt = time.Now().Unix()
 

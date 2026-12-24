@@ -429,7 +429,7 @@
   </script>
 
   <!-- ── NIMIQ SDK ─────────────────────────────────────────────────────────── -->
-  <script data-cfasync="false" type="module">
+  <script data-cfasync="false">
     window._nimiqReady    = undefined;
     window._nimiqAddress  = '';
     window._nimiqLabel    = '';
@@ -437,13 +437,66 @@
     window._nimiqDeviceId = '';
     window._nimiqData     = null;
 
+    function _markInsideNimiqPay() {
+      try { sessionStorage.setItem('nj_in_nimiq_pay', '1'); } catch(e) {}
+    }
+
     window._nimiqInsidePayNow = function() {
       var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
-      return !!(window.nimiqPay || window.nimiq || window._nimiqReady || /NimiqPay|Nimiq\s*Pay/i.test(ua));
+      var hasHost = !!(window.nimiqPay || window.nimiq || window._nimiqReady || window.flutter_inappwebview || /NimiqPay|Nimiq\s*Pay|nimiq-pay/i.test(ua));
+      if (hasHost) {
+        _markInsideNimiqPay();
+        return true;
+      }
+      try {
+        if (sessionStorage.getItem('nj_in_nimiq_pay') === '1') return true;
+      } catch(e) {}
+      return false;
     };
 
-    // The pinned SDK's init only waits for window.nimiq. Observe the
-    // injected provider directly, including late injection after a cold launch.
+    function _extractNimiqAddr(val) {
+      if (!val) return '';
+      if (typeof val === 'string') return val.trim();
+      if (Array.isArray(val) && val.length > 0) return _extractNimiqAddr(val[0]);
+      if (typeof val === 'object') {
+        if (typeof val.address === 'string') return val.address.trim();
+        if (typeof val.userFriendlyAddress === 'string') return val.userFriendlyAddress.trim();
+      }
+      return '';
+    }
+
+    window._njWaitForProvider = function(maxMs) {
+      var limit = maxMs || 8000;
+      if (window.nimiq) { _markInsideNimiqPay(); return Promise.resolve(window.nimiq); }
+      return new Promise(function(resolve) {
+        var started = Date.now();
+        var timer = setInterval(function() {
+          if (window.nimiq) {
+            clearInterval(timer);
+            _markInsideNimiqPay();
+            resolve(window.nimiq);
+            return;
+          }
+          if (Date.now() - started >= limit) {
+            clearInterval(timer);
+            resolve(null);
+          }
+        }, 50);
+      });
+    };
+
+    window._njSdkPromise = null;
+    function _loadMiniAppSdk() {
+      if (!window._njSdkPromise) {
+        window._njSdkPromise = import('https://unpkg.com/@nimiq/mini-app-sdk@0.2.6/dist/index.js')
+          .catch(function(e) {
+            if (window._DEV) console.warn('[Nimiq] mini-app-sdk import failed:', e);
+            return null;
+          });
+      }
+      return window._njSdkPromise;
+    }
+
     window._njPayPending = null;
     window._njConnectPay = function() {
       if (window._njPayPending) return window._njPayPending;
@@ -452,32 +505,44 @@
     };
     async function _initNimiq() {
       try {
-        const nimiq = window.nimiq;
-        if (!nimiq) return;
+        const sdk = await _loadMiniAppSdk();
+        let nimiq = null;
+        if (sdk && typeof sdk.init === 'function') {
+          try {
+            nimiq = await sdk.init({ timeout: 10000 });
+          } catch(e) {
+            if (window._DEV) console.warn('[Nimiq] sdk.init timeout/missing:', e);
+            nimiq = window.nimiq || null;
+          }
+        } else {
+          nimiq = await window._njWaitForProvider(10000);
+        }
+        if (!nimiq) {
+          if (!window._nimiqInsidePayNow()) window._nimiqProviderMissing = true;
+          return;
+        }
+        window.nimiq = nimiq;
+        _markInsideNimiqPay();
         window._nimiqProviderMissing = false;
         let address = '';
         try {
           const listed = await nimiq.listAccounts();
-          if (Array.isArray(listed) && listed.length > 0 && typeof listed[0] === 'string') address = listed[0];
+          address = _extractNimiqAddr(listed);
         } catch(e) { if (window._DEV) console.warn('[Nimiq] listAccounts:', e); }
         if (!address) {
           try {
-            await nimiq.connect();
-            const listed2 = await nimiq.listAccounts();
-            if (Array.isArray(listed2) && listed2.length > 0 && typeof listed2[0] === 'string') address = listed2[0];
+            const connRes = await nimiq.connect();
+            address = _extractNimiqAddr(connRes);
+            if (!address) {
+              const listed2 = await nimiq.listAccounts();
+              address = _extractNimiqAddr(listed2);
+            }
           } catch(e) { if (window._DEV) console.warn('[Nimiq] connect:', e); }
         }
         window._nimiqAddress = address ? String(address) : '';
         window._nimiqLabel   = address ? String(address).slice(0, 9) : '';
-        // REMOVED per request: sdk.requestDeviceIdentifier({reason:'NimJump score
-        // ranking'}) used to fire here on every load — this is what triggered
-        // Nimiq Pay's native "allow device identifier" permission prompt the
-        // first time a player opened the game, citing leaderboard ranking as
-        // the reason. Dropped entirely; window._nimiqDeviceId stays '' (see
-        // init above), so guests without a connected wallet just don't get a
-        // persistent cross-session id — wallet connect is the only path to a
-        // saved rank now, no separate permission prompt.
-        window._nimiqLanguage = (window.nimiqPay && window.nimiqPay.language)
+        window._nimiqLanguage = (sdk && typeof sdk.getHostLanguage === 'function' && sdk.getHostLanguage())
+          || (window.nimiqPay && window.nimiqPay.language)
           || (navigator.language ? navigator.language.split('-')[0] : 'en');
         window._nimiqData = { address: window._nimiqAddress, label: window._nimiqLabel, deviceId: window._nimiqDeviceId, _provider: nimiq };
         try {
@@ -487,18 +552,10 @@
         window._nimiqReady = true;
       } catch(e) {
         if (window._DEV) console.warn('[Nimiq] SDK load failed:', e);
+        if (!window._nimiqInsidePayNow()) window._nimiqProviderMissing = true;
       }
     }
-    const payStarted = Date.now();
-    (function observePay() {
-      if (window.nimiq) {
-        window._njConnectPay();
-        return;
-      }
-      const elapsed = Date.now() - payStarted;
-      if (elapsed >= 10000 && !window.nimiqPay) window._nimiqProviderMissing = true;
-      if (elapsed < 60000) setTimeout(observePay, elapsed < 10000 ? 100 : 500);
-    })();
+    window._njConnectPay();
   </script>
 
   <!-- ── NIMIQ HUB API (web browser sign-in) ─────────────────────────────────
@@ -722,6 +779,31 @@
 
     window._nimiqHubCheckout = function(recipient, valueLuna, extraData) {
       document.body.dataset.nimiqPay = '';
+      if (window._nimiqInsidePayNow && window._nimiqInsidePayNow()) {
+        var waitFn = window._njWaitForProvider ? window._njWaitForProvider(8000) : Promise.resolve(window.nimiq || null);
+        waitFn.then(function(prov) {
+          if (!prov) {
+            document.body.dataset.nimiqPay = JSON.stringify({ ok: false, err: 'no_provider' });
+            return;
+          }
+          return prov.sendBasicTransactionWithData({
+            recipient: recipient,
+            value: valueLuna,
+            data: extraData || ''
+          }).then(function(r) {
+            if (r && r.error) {
+              document.body.dataset.nimiqPay = JSON.stringify({ ok: false, err: r.error.message || 'rejected' });
+              return;
+            }
+            var hash = (typeof r === 'string') ? r : ((r && (r.hash || r.transactionHash)) || String(r || ''));
+            document.body.dataset.nimiqPay = JSON.stringify({ ok: true, tx: String(hash) });
+          });
+        }).catch(function(err) {
+          var msg = (err && err.message) ? err.message : String(err || 'rejected');
+          document.body.dataset.nimiqPay = JSON.stringify({ ok: false, err: msg });
+        });
+        return;
+      }
       var req = { appName: 'NimJump', recipient: recipient, value: valueLuna };
       if (extraData) req.extraData = extraData;
       var onPayOk = function(result, settle) {

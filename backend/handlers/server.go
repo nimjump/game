@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -476,6 +477,13 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 	if authedPlayer == "" {
 		log.Printf("[SUBMIT] rejected — no valid auth token ip=%s", ip)
 		writeErr(ctx, 401, "auth_required")
+		return
+	}
+	// Guest runs are never saved to DB, never queued for replay verification,
+	// and never ranked on leaderboards.
+	if strings.HasPrefix(authedPlayer, "guest_") {
+		log.Printf("[SUBMIT] skipped — guest play not saved player=%s ip=%s", authedPlayer[:min8(authedPlayer)], ip)
+		writeJSON(ctx, 200, map[string]any{"ok": true, "guest": true, "saved": false})
 		return
 	}
 

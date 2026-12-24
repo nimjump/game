@@ -126,7 +126,7 @@ func TestSubmitConcurrentSeedDoubleSpend(t *testing.T) {
 	_, r, st, _ := setupTestServer(t)
 	handler := r.Handler
 
-	pid := st.NewGuestPlayerID()
+	pid := "NQ07 0000 0000 0000 0000 0000 0000 0000 0002"
 	sess, err := st.CreateSession(pid, "", "")
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
@@ -324,7 +324,7 @@ func BenchmarkHandleSubmitSeedCheck(b *testing.B) {
 	b.Cleanup(func() { log.SetOutput(prevOut) })
 	_ = os.Stderr
 
-	pid := st.NewGuestPlayerID()
+	pid := "NQ07 0000 0000 0000 0000 0000 0000 0000 0002"
 	sess, err := st.CreateSession(pid, "", "")
 	if err != nil {
 		b.Fatalf("CreateSession: %v", err)

@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log"
+	"math"
 	"os"
 	"runtime"
 	"slices"
@@ -434,12 +436,15 @@ func (s *Server) handleAdminReplayRetry(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
+	wasUnverified := sess.ServerScore == 0
 	simFlagged, simReason := game.ParseFlagReason(sess.ClientScore, result.ServerScore, s.Store.ScoreMismatchTolerance())
 	sess.ServerScore    = result.ServerScore
 	sess.TotalKills     = result.QuestKills
 	sess.TotalPlatforms = result.QuestPlatforms
+	sess.CoinsCollected = result.QuestCoins
 	sess.ReplayError    = ""
 	if simFlagged {
+		sess.CoinsCollected = 0
 		sess.Flagged = true
 		sess.Reason  = simReason
 		sess.State   = models.StateFlagged
@@ -470,6 +475,45 @@ func (s *Server) handleAdminReplayRetry(ctx *fasthttp.RequestCtx) {
 		sess.State   = models.StateCompleted
 	}
 	_ = s.Store.Save(sess)
+
+	// Credit verified quest progress, chests, coins, and boss rewards if this
+	// session had never been verified before (idempotent: won't double-pay if
+	// retried again later).
+	if wasUnverified && !simFlagged && sess.PlayerID != "" {
+		clampedBosses, clampedChests := ClampReplayVerifiedRewards(result.ServerScore, sess.Ticks, result.QuestBossesDefeated, result.QuestChestsFound)
+		result.QuestBossesDefeated = clampedBosses
+		result.QuestChestsFound = clampedChests
+		if result.QuestHasResult {
+			if quests, qerr := s.Store.GetOrCreatePlayerQuests(sess.PlayerID); qerr == nil {
+				s.Store.UpdateQuestProgressFromReplay(sess.PlayerID, result, quests)
+			}
+		}
+		if clampedChests > 0 {
+			_, _ = s.Store.AddChests(sess.PlayerID, clampedChests)
+		}
+		if result.QuestCoins > 0 {
+			_, _ = s.Store.AddNIMBalance(sess.PlayerID, result.QuestCoins)
+			if s.Store.CanEarnNIM(sess.PlayerID) {
+				coinRate := s.Store.CoinNIMRate()
+				requestedNIM := float64(result.QuestCoins) * coinRate
+				if requestedNIM > 0 {
+					_, _ = s.Store.QueueRewardCapped(sess.PlayerID, requestedNIM, result.QuestCoins)
+				}
+			}
+		}
+		if clampedBosses > 0 {
+			bossKillRate := s.Store.BossKillRewardNIM()
+			bossTotalNIM := float64(clampedBosses) * bossKillRate
+			if bossTotalNIM > 0 {
+				if balAdd := int(math.Round(bossTotalNIM)); balAdd > 0 {
+					_, _ = s.Store.AddNIMBalance(sess.PlayerID, balAdd)
+				}
+				if s.Store.CanEarnNIM(sess.PlayerID) {
+					_, _ = s.Store.QueueReward(sess.PlayerID, bossTotalNIM, fmt.Sprintf("boss_kill:count=%d", clampedBosses))
+				}
+			}
+		}
+	}
 
 	log.Printf("[REPLAY_RETRY] done session=%s server_score=%d flagged=%v", sessionID[:min8(sessionID)], result.ServerScore, simFlagged)
 	writeJSON(ctx, 200, map[string]any{

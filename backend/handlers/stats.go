@@ -130,8 +130,10 @@ func (s *Server) handleStats(ctx *fasthttp.RequestCtx) {
 	capStats := s.Store.GetDailyCapStats(playerID)
 
 	// ── Quest özeti (bugün) ───────────────────────────────────────────────────
+	// Read-only DailyQuests so unauthenticated/guest stats lookups never write
+	// pq:guest_* records into BadgerDB.
 	day := time.Now().In(game.UTC3).Format("2006-01-02")
-	quests, _ := s.Store.GetOrCreatePlayerQuests(playerID)
+	quests := s.Store.DailyQuests(playerID)
 	progresses := s.Store.AllProgress(playerID, day)
 
 	completedCount, claimedCount := 0, 0

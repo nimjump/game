@@ -2756,7 +2756,10 @@ const LS_PENDING := "nj_pending_submissions"
 func _is_authed() -> bool:
 	if not is_instance_valid(main_node): return false
 	var tok = main_node.get("_auth_token")
-	return tok != null and str(tok) != ""
+	if tok == null or str(tok) == "": return false
+	var pid := _current_player_id()
+	if pid.begins_with("guest_"): return false
+	return true
 
 ## 401 gelince Main'e bildir — token temizlensin
 func _notify_auth_expired() -> void:

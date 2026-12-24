@@ -21,10 +21,16 @@ func (s *Server) handleQuests(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	quests, err := s.Store.GetOrCreatePlayerQuests(playerID)
-	if err != nil {
-		writeErr(ctx, 500, "failed to load quests")
-		return
+	var quests []models.Quest
+	if strings.HasPrefix(playerID, "guest_") {
+		quests = s.Store.DailyQuests(playerID)
+	} else {
+		var err error
+		quests, err = s.Store.GetOrCreatePlayerQuests(playerID)
+		if err != nil {
+			writeErr(ctx, 500, "failed to load quests")
+			return
+		}
 	}
 	now := time.Now().In(game.UTC3)
 	day := now.Format("2006-01-02")

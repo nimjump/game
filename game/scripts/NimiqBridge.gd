@@ -543,7 +543,8 @@ func _hub_sign_and_verify(challenge: String) -> void:
 		return
 	nimiq_address = addr
 	nimiq_label   = UITheme.short_address(addr)   # canonical short form (see UITheme)
-	_verify_with_backend(challenge, pub_key, signature, "web")
+	var src := "nimiq_pay" if (str(sd.get("auth_source", "")) == "nimiq_pay" or bool(JavaScriptBridge.eval("window._nimiqInsidePayNow ? window._nimiqInsidePayNow() : false", true))) else "web"
+	_verify_with_backend(challenge, pub_key, signature, src)
 
 
 ## Guards _verify_with_backend()'s response handler against acting on a

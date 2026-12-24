@@ -15,23 +15,16 @@ import (
 func TestFailClosedReplayNeverCreditsClientClaimedRewards(t *testing.T) {
 	_, r, store, _ := setupTestServer(t)
 
-	// Create authenticated store player
-	var authCtx fasthttp.RequestCtx
-	authCtx.SetRemoteAddr(&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 13001})
-	authCtx.Request.SetRequestURI("/backend/auth/session")
-	authCtx.Request.Header.SetMethod(http.MethodPost)
-	authCtx.Request.SetBodyString(`{"nickname":"CheatProbe"}`)
-	r.Handler(&authCtx)
-	if authCtx.Response.StatusCode() != 200 {
-		t.Fatalf("auth/session failed: %d", authCtx.Response.StatusCode())
+	// Create authenticated wallet player (guest submits are intentionally skipped)
+	walletPID := "NQ07 0000 0000 0000 0000 0000 0000 0000 0001"
+	sess, err := store.CreateSession(walletPID, "", "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
 	}
-	var authResp struct {
-		Token    string `json:"token"`
-		PlayerID string `json:"player_id"`
-	}
-	if err := json.Unmarshal(authCtx.Response.Body(), &authResp); err != nil {
-		t.Fatalf("unmarshal auth: %v", err)
-	}
+	authResp := struct {
+		Token    string
+		PlayerID string
+	}{Token: sess.Token, PlayerID: walletPID}
 
 	initInv, err := store.GetOrInitInventory(authResp.PlayerID)
 	if err != nil {

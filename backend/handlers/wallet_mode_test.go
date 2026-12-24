@@ -62,3 +62,25 @@ func TestSignedWalletChannels(t *testing.T) {
 		}
 	}
 }
+
+func TestGuestSubmitNeverSaved(t *testing.T) {
+	_, r, st, _ := setupTestServer(t)
+	guestID := st.NewGuestPlayerID()
+	sess, err := st.CreateSession(guestID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctx fasthttp.RequestCtx
+	ctx.SetRemoteAddr(&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 14001})
+	ctx.Request.SetRequestURI("/backend/submit")
+	ctx.Request.Header.SetMethod("POST")
+	ctx.Request.Header.Set("Authorization", "Bearer "+sess.Token)
+	ctx.Request.SetBodyString(`{"session":"guest-test-sid-1","seed":"12345","score":500,"ticks":120}`)
+	r.Handler(&ctx)
+	if ctx.Response.StatusCode() != 200 {
+		t.Fatalf("expected 200, got %d", ctx.Response.StatusCode())
+	}
+	if got, _ := st.Get("guest-test-sid-1"); got != nil {
+		t.Fatalf("guest session must NEVER be saved to DB")
+	}
+}
