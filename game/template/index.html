@@ -2,6 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <link rel="preload" as="image" href="$GODOT_SPLASH" fetchpriority="high">
+  <link rel="preload" as="fetch" href="index.wasm.part1" crossorigin>
+  <link rel="preload" as="fetch" href="index.wasm.part2" crossorigin>
+  <link rel="preload" as="fetch" href="index.pck" crossorigin>
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
@@ -1527,7 +1531,7 @@
 </script>
 
 <div id="status">
-  <img id="status-splash" class="$GODOT_SPLASH_CLASSES" src="$GODOT_SPLASH" alt="">
+  <img fetchpriority="high" id="status-splash" class="$GODOT_SPLASH_CLASSES" src="$GODOT_SPLASH" alt="">
   <progress id="status-progress"></progress>
   <div id="status-notice"></div>
 </div>
@@ -2395,9 +2399,9 @@ function initGodotGame() {
   engine.startGame({
     onProgress: function(cur,tot){
       if(cur>0&&tot>0){
-        statusProgress.value=cur; statusProgress.max=tot;
         var pct=Math.round(cur/tot*100);
         if(pct!==_last){
+          statusProgress.max=tot; statusProgress.value=cur;
           _last=pct; _lastProgressAt=Date.now();
           if (pct >= 100) _loadStage = 'download-complete';
           if(DEV&&(pct%10===0||pct===100))window._earlyLog('Loading: '+pct+'%');

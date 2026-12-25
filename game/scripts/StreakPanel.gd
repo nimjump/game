@@ -71,7 +71,6 @@ var _calendar_data     : Array = [
 
 
 func setup() -> void:
-	_build_ui()
 	hide()
 
 
@@ -81,6 +80,9 @@ func set_auth_token(token: String) -> void:
 
 # ── Panel Open / Close ───────────────────────────────────────────
 func show_panel() -> void:
+	# Keep hidden controls out of the initial mobile frame.
+	if not is_instance_valid(_panel_ctrl):
+		_build_ui()
 	if is_instance_valid(_anim_tween): _anim_tween.kill()
 	show()
 	if is_instance_valid(_panel_ctrl):

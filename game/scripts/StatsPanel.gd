@@ -72,7 +72,6 @@ func setup(gm: Node) -> void:
 	add_child(_http)
 	_http.request_completed.connect(ApiConfig.check_clock_skew)
 	_http.request_completed.connect(_on_stats_response)
-	_build_ui()
 	hide()
 
 
@@ -1298,6 +1297,9 @@ func _fetch_and_watch(session_id: String, btn: Button) -> void:
 # ---------------------------------------------------------------------------
 
 func show_panel() -> void:
+	# Keep hidden controls out of the initial mobile frame.
+	if not is_instance_valid(_panel_ctrl):
+		_build_ui()
 	if is_instance_valid(_anim_tween): _anim_tween.kill()
 	show()
 	# See UITheme.refresh_mouse_hover() doc comment — fixes wheel scroll not

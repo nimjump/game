@@ -91,7 +91,6 @@ const _C_RED    := Color(0.820, 0.180, 0.120)
 
 
 func setup() -> void:
-	_build_ui()
 	hide()
 
 
@@ -165,6 +164,9 @@ func open_profile(player_id: String) -> void:
 
 
 func show_panel() -> void:
+	# Keep hidden controls out of the initial mobile frame.
+	if not is_instance_valid(_panel_ctrl):
+		_build_ui()
 	if is_instance_valid(_anim_tween): _anim_tween.kill()
 	show()
 	UITheme.refresh_mouse_hover(self)

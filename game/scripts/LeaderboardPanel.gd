@@ -76,7 +76,6 @@ const MEDAL_EMOJIS := ["#1", "#2", "#3"]
 
 
 func setup() -> void:
-	_build_ui()
 	hide()
 
 
@@ -94,6 +93,9 @@ func set_has_wallet(v: bool) -> void:
 
 
 func show_panel() -> void:
+	# Keep hidden controls out of the initial mobile frame.
+	if not is_instance_valid(_panel_ctrl):
+		_build_ui()
 	_replay_cancelled = false
 	if is_instance_valid(_anim_tween): _anim_tween.kill()
 	show()
