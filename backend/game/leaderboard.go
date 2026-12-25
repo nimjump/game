@@ -391,50 +391,39 @@ func (s *Store) getRankedLeaderboardSummaries(periodType, period string) []Sessi
 	return entries
 }
 
-func (s *Store) batchNicknames(page []SessionSummary, self string) map[string]string {
-	n := len(page)
-	if self != "" {
-		n++
-	}
-	out := make(map[string]string, n)
-	if n == 0 {
-		return out
+// The ranked page is already unique, including any off-page player.
+// Overlay current nicknames directly on the response, preserving fallbacks.
+func (s *Store) batchNicknames(out []LBEntry) {
+	if len(out) == 0 {
+		return
 	}
 	_ = s.db.View(func(txn *badger.Txn) error {
 		// This read-only transaction consumes each lookup before the next key.
 		key := make([]byte, len(keyNicknamePfx), len(keyNicknamePfx)+64)
 		copy(key, keyNicknamePfx)
-		for i := 0; i < n; i++ {
-			pid := self
-			if i < len(page) {
-				pid = page[i].PlayerID
-				if pid == "" {
-					pid = page[i].SessionID
-				}
+		for i := range out {
+			pid := out[i].PlayerID
+			if pid == "" {
+				pid = out[i].SessionID
 			}
 			if pid == "" {
-				continue
-			}
-			if _, seen := out[pid]; seen {
 				continue
 			}
 			key = append(key[:len(keyNicknamePfx)], pid...)
 			item, err := txn.Get(key)
 			if err != nil {
-				out[pid] = ""
 				continue
 			}
 			_ = item.Value(func(v []byte) error {
 				var pn models.PlayerNickname
-				if json.Unmarshal(v, &pn) == nil {
-					out[pid] = pn.Nickname
+				if json.Unmarshal(v, &pn) == nil && pn.Nickname != "" {
+					out[i].Nickname = pn.Nickname
 				}
 				return nil
 			})
 		}
 		return nil
 	})
-	return out
 }
 
 // PlayerRankForPeriod returns a single player's 1-based rank for a period
@@ -473,7 +462,6 @@ func (s *Store) RankMapForPeriod(periodType, period string) map[string]int {
 
 func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int, selfPlayerID string) ([]LBEntry, error) {
 	entries := s.getRankedLeaderboardSummaries(periodType, period)
-	total := len(entries)
 
 	selfIdx := -1
 	if selfPlayerID != "" {
@@ -502,16 +490,13 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 		paged = paged[:limit]
 	}
 
-	var self string
-	if selfIdx >= 0 {
-		self = selfPlayerID
+	pageStart := max(offset, 0)
+	includeSelf := selfIdx >= 0 && (selfIdx < pageStart || selfIdx-pageStart >= len(paged))
+	size := len(paged)
+	if includeSelf {
+		size++
 	}
-	nickMap := s.batchNicknames(paged, self)
-
 	resolveNick := func(pid, fallbackNick string) string {
-		if n := nickMap[pid]; n != "" {
-			return n
-		}
 		if fallbackNick != "" {
 			return fallbackNick
 		}
@@ -521,7 +506,7 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 		return pid
 	}
 
-	out := make([]LBEntry, len(paged))
+	out := make([]LBEntry, size)
 	for i := range paged {
 		e := &paged[i]
 		pid := e.PlayerID
@@ -540,17 +525,12 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 		}
 	}
 
-	if selfIdx >= 0 {
+	if includeSelf {
 		se := &entries[selfIdx]
-		selfEntry := LBEntry{
-			Rank:     selfIdx + 1,
-			PlayerID: se.PlayerID,
-			Nickname: resolveNick(func() string {
-				if se.PlayerID != "" {
-					return se.PlayerID
-				}
-				return se.SessionID
-			}(), se.Nickname),
+		out[len(paged)] = LBEntry{
+			Rank:        selfIdx + 1,
+			PlayerID:    se.PlayerID,
+			Nickname:    resolveNick(selfPlayerID, se.Nickname),
 			ServerScore: se.ServerScore,
 			Char:        se.Char,
 			SubmittedAt: se.SubmittedAt,
@@ -558,19 +538,9 @@ func (s *Store) GetLeaderboardPaged(periodType, period string, limit, offset int
 			HasReplay:   bool(se.HasLog),
 			IsSelf:      true,
 		}
-		inPage := false
-		for i := range out {
-			if out[i].PlayerID == selfEntry.PlayerID {
-				inPage = true
-				break
-			}
-		}
-		if !inPage {
-			out = append(out, selfEntry)
-		}
 	}
 
-	_ = total
+	s.batchNicknames(out)
 	return out, nil
 }
 

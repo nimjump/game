@@ -313,6 +313,18 @@ func TestStoreConfigAndLeaderboardCache(t *testing.T) {
 	if err != nil || len(entries) != 2 || entries[0].PlayerID != p2 {
 		t.Fatalf("expected leaderboard cache invalidated with p2 ranked #1, got %+v err=%v", entries, err)
 	}
+	if _, err := st.SetNickname(p1, "RankTest"); err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.GetLeaderboardPaged("daily", daily, 1, 0, p1)
+	if err != nil || len(page) != 2 || !page[1].IsSelf || page[1].PlayerID != p1 || page[1].Rank != 2 || page[1].Nickname != "ranktest" {
+		t.Fatalf("off-page self: %+v %v", page, err)
+	}
+	page, err = st.GetLeaderboardPaged("daily", daily, 1, 1, p1)
+	if err != nil || len(page) != 1 || page[0].PlayerID != p1 || page[0].Rank != 2 {
+		t.Fatalf("duplicate self: %+v %v", page, err)
+	}
+
 }
 
 func TestQuestProgressBatchUpdate(t *testing.T) {
