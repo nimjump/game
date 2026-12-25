@@ -184,11 +184,10 @@ class _HitboxOverlay extends Node2D:
 	var _player : Node
 	func _init(p: Node) -> void:
 		_player = p
-	func _ready() -> void:
-		set_process(false)
 	func _process(_d: float) -> void:
-		if not is_instance_valid(_player) or not _player._show_hitbox:
-			set_process(false)
+		if not is_instance_valid(_player):
+			return
+		if not _player._show_hitbox:
 			return
 		queue_redraw()
 	func _draw() -> void:
@@ -214,8 +213,8 @@ class _MagnetAuraOverlay extends Node2D:
 			var r : float = 25.0 + float(ring_i) * 8.0 + sin(t * 5.0 + float(ring_i)) * 2.0
 			var a0 : float = t * (2.8 if ring_i == 0 else -2.2) + float(ring_i) * PI
 			var col : Color = Color(0.28, 0.92, 1.0, 0.72) if ring_i == 0 else Color(1.0, 0.32, 0.72, 0.65)
-			draw_arc(Vector2.ZERO, r, a0, a0 + 1.25, 16, col, 2.4, true)
-			draw_arc(Vector2.ZERO, r, a0 + PI, a0 + PI + 1.25, 16, col, 2.4, true)
+			draw_arc(Vector2.ZERO, r, a0, a0 + 1.25, 10, col, 2.4, false)
+			draw_arc(Vector2.ZERO, r, a0 + PI, a0 + PI + 1.25, 10, col, 2.4, false)
 
 class _SpeedStreakOverlay extends Node2D:
 	var active_time : float = 0.0
@@ -378,38 +377,22 @@ var _glow_active : bool = false
 var _squash_tween : Tween = null
 var _hurt_tween   : Tween = null
 
-# PL-03: Zero-GC object pool for landing sparks (driven in _physics_process, zero Tweens)
+# PL-03: Object pool for landing sparks
 const _SPARK_POOL_SIZE := 12
 var _spark_pool       : Array[Sprite2D] = []
 var _spark_idx        : int = 0
-var _spark_t          : PackedFloat32Array = PackedFloat32Array()
-var _spark_dur        : PackedFloat32Array = PackedFloat32Array()
-var _spark_sx         : PackedFloat32Array = PackedFloat32Array()
-var _spark_sy         : PackedFloat32Array = PackedFloat32Array()
-var _spark_dx         : PackedFloat32Array = PackedFloat32Array()
-var _spark_dy         : PackedFloat32Array = PackedFloat32Array()
-var _spark_active_cnt : int = 0
+var _spark_tween_pool : Array[Tween]    = []  # PERF-TW: reuse tweens, kill+recreate avoids alloc
 
-# PL-04: Zero-GC object pool for trail ghosts
+# PL-04: Object pool for trail ghosts
 const _TRAIL_POOL_SIZE := 8
-var _trail_pool       : Array[Sprite2D] = []
-var _trail_idx        : int = 0
-var _trail_t          : PackedFloat32Array = PackedFloat32Array()
-var _trail_active_cnt : int = 0
+var _trail_pool : Array[Sprite2D] = []
+var _trail_idx  : int = 0
+var _trail_tween_pool : Array[Tween] = []  # PERF-TW: reuse trail tweens
 
-# PL-05: Zero-GC object pool for drunk ghost echoes (2 per trigger x max overlap)
+# PL-05: Object pool for drunk ghost echoes (2 per trigger × max overlap)
 const _DRUNK_GHOST_POOL_SIZE := 6
-var _drunk_ghost_pool       : Array[Sprite2D] = []
-var _drunk_ghost_idx        : int = 0
-var _drunk_ghost_t          : PackedFloat32Array = PackedFloat32Array()
-var _drunk_ghost_active_cnt : int = 0
-
-# Dirty-cache for _sync_cosmetic_anim_pose() (avoids 3x/frame redundant sprite writes)
-var _last_cos_anim : StringName = &""
-var _last_cos_frm  : int = -1
-var _last_cos_flip : bool = false
-var _last_cos_hat  : String = ""
-var _cos_pose_dirty : bool = true
+var _drunk_ghost_pool : Array[Sprite2D] = []
+var _drunk_ghost_idx  : int = 0
 
 
 func _ready() -> void:
@@ -668,12 +651,9 @@ func _ready() -> void:
 		_sp.top_level = true
 		add_child(_sp)
 		_spark_pool.append(_sp)
-	_spark_t.resize(_SPARK_POOL_SIZE);   _spark_t.fill(-1.0)
-	_spark_dur.resize(_SPARK_POOL_SIZE); _spark_dur.fill(0.3)
-	_spark_sx.resize(_SPARK_POOL_SIZE);  _spark_sx.fill(0.0)
-	_spark_sy.resize(_SPARK_POOL_SIZE);  _spark_sy.fill(0.0)
-	_spark_dx.resize(_SPARK_POOL_SIZE);  _spark_dx.fill(0.0)
-	_spark_dy.resize(_SPARK_POOL_SIZE);  _spark_dy.fill(0.0)
+	# PERF-TW: pre-fill spark tween pool with nulls — replaced on first use
+	_spark_tween_pool.resize(_SPARK_POOL_SIZE)
+	_spark_tween_pool.fill(null)
 
 	# PL-04: Pre-create trail pool (top_level so global_position is world-space)
 	for _ti in _TRAIL_POOL_SIZE:
@@ -683,7 +663,9 @@ func _ready() -> void:
 		_tp.top_level = true
 		add_child(_tp)
 		_trail_pool.append(_tp)
-	_trail_t.resize(_TRAIL_POOL_SIZE); _trail_t.fill(-1.0)
+	# PERF-TW: pre-fill trail tween pool
+	_trail_tween_pool.resize(_TRAIL_POOL_SIZE)
+	_trail_tween_pool.fill(null)
 
 	# PL-05: Pre-create drunk ghost pool (top_level, world-space echoes)
 	for _dgi in _DRUNK_GHOST_POOL_SIZE:
@@ -693,7 +675,6 @@ func _ready() -> void:
 		_dg.top_level = true
 		add_child(_dg)
 		_drunk_ghost_pool.append(_dg)
-	_drunk_ghost_t.resize(_DRUNK_GHOST_POOL_SIZE); _drunk_ghost_t.fill(-1.0)
 
 	position = Vector2(_vw * 0.5, _vh * 0.70)
 	_cam_ref = get_viewport().get_camera_2d() if get_viewport() else null
@@ -846,7 +827,7 @@ func set_cosmetics(equipped: Dictionary) -> void:
 		else:
 			spr.texture = null
 			spr.visible = false
-	_sync_cosmetic_anim_pose(true)
+	_sync_cosmetic_anim_pose()
 
 
 func _resolve_cosmetic_path(slot: String, item_id: String, suffix: String = "") -> String:
@@ -861,31 +842,23 @@ func _resolve_cosmetic_path(slot: String, item_id: String, suffix: String = "") 
 	return ""
 
 
-func _sync_cosmetic_anim_pose(force: bool = false) -> void:
+func _sync_cosmetic_anim_pose() -> void:
 	if _is_headless or not is_instance_valid(_anim_sprite):
 		return
 	var anim := _anim_sprite.animation
 	var frm  := _anim_sprite.frame
 	var fh   := _anim_sprite.flip_h
-	var hat_id : String = str(_equipped_cosmetics.get("hat", ""))
-	if not force and not _cos_pose_dirty and anim == _last_cos_anim and frm == _last_cos_frm and fh == _last_cos_flip and hat_id == _last_cos_hat:
-		return
-	_last_cos_anim = anim
-	_last_cos_frm  = frm
-	_last_cos_flip = fh
-	_last_cos_hat  = hat_id
-	_cos_pose_dirty = false
 	var dy   := 0.0
-	if anim == &"jump":
+	if anim == "jump":
 		dy = 20.0
-	elif anim == &"hurt":
+	elif anim == "hurt":
 		dy = 27.0
-	elif anim == &"ready":
+	elif anim == "ready":
 		dy = 10.0
-	elif anim == &"walk" and frm == 1:
+	elif anim == "walk" and frm == 1:
 		dy = -7.0
 
-	var hat_base_y := _COS_Y_HALO if hat_id == "hat_halo" else _COS_Y_HAT
+	var hat_base_y := _COS_Y_HALO if str(_equipped_cosmetics.get("hat", "")) == "hat_halo" else _COS_Y_HAT
 	if is_instance_valid(_cosmetic_outfit_back):
 		_cosmetic_outfit_back.position = Vector2(0.0, _COS_Y_OUTFIT_BACK + dy)
 		_cosmetic_outfit_back.flip_h = fh
@@ -1017,6 +990,10 @@ func activate() -> void:
 		_idle_tween = null
 	is_dead      = false
 	velocity     = Vector2.ZERO
+	_replay_dir  = 0
+	_tick_entry_position = global_position
+	_powerup_is_jetpack = false
+	_powerup_is_wings   = false
 	_initialized = true
 	# NOTE: PLATFORM_W/PLATFORM_H used to be cached here (see field comment
 	# above) with a reset-on-activate() as a bandaid. There's no cache left
@@ -1165,8 +1142,6 @@ func _physics_process(delta: float) -> void:
 	# Physics state is ticked by GM via simulate_tick().
 	# Visual-only updates run here once per rendered frame — independent of replay speed.
 	if _is_headless: return
-	if _spark_active_cnt > 0 or _trail_active_cnt > 0 or _drunk_ghost_active_cnt > 0:
-		_tick_fx_pools(minf(delta, 0.05))
 	if not _initialized or is_dead: return
 	_update_animation()
 	_update_overlays_visual(delta)
@@ -1851,6 +1826,9 @@ func reset_transient_state() -> void:
 	is_powered_up  = false
 	powerup_timer  = 0.0
 	powerup_type   = ""
+	_powerup_is_jetpack = false
+	_powerup_is_wings   = false
+	_replay_dir    = 0
 	_mirror_active = false
 	_mirror_timer  = 0.0
 	_drunk_active  = false
@@ -1998,64 +1976,8 @@ func _do_stretch() -> void:
 	_squash_tween.tween_property(_anim_sprite, "scale", _base_scale, 0.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 
 
-func _tick_fx_pools(dt: float) -> void:
-	if _spark_active_cnt > 0:
-		var rem := 0
-		for i in _SPARK_POOL_SIZE:
-			var t := _spark_t[i]
-			if t < 0.0: continue
-			t += dt
-			var dur := _spark_dur[i]
-			var p : Sprite2D = _spark_pool[i]
-			if t >= dur or not is_instance_valid(p):
-				_spark_t[i] = -1.0
-				if is_instance_valid(p): p.visible = false
-				continue
-			_spark_t[i] = t
-			rem += 1
-			var u := t / dur
-			var ease_u := 1.0 - (1.0 - u) * (1.0 - u)  # TRANS_QUAD EASE_OUT
-			p.global_position = Vector2(_spark_sx[i] + _spark_dx[i] * ease_u, _spark_sy[i] + _spark_dy[i] * ease_u)
-			var sc := lerpf(1.0, 2.5, minf(u / 0.7, 1.0))
-			p.scale = Vector2(sc, sc)
-			p.modulate.a = 1.0 - u
-		_spark_active_cnt = rem
-
-	if _trail_active_cnt > 0:
-		var rem_t := 0
-		for i in _TRAIL_POOL_SIZE:
-			var t := _trail_t[i]
-			if t < 0.0: continue
-			t += dt
-			var g : Sprite2D = _trail_pool[i]
-			if t >= 0.18 or not is_instance_valid(g):
-				_trail_t[i] = -1.0
-				if is_instance_valid(g): g.visible = false
-				continue
-			_trail_t[i] = t
-			rem_t += 1
-			g.modulate.a = 0.35 * (1.0 - t / 0.18)
-		_trail_active_cnt = rem_t
-
-	if _drunk_ghost_active_cnt > 0:
-		var rem_d := 0
-		for i in _DRUNK_GHOST_POOL_SIZE:
-			var t := _drunk_ghost_t[i]
-			if t < 0.0: continue
-			t += dt
-			var g : Sprite2D = _drunk_ghost_pool[i]
-			if t >= 0.22 or not is_instance_valid(g):
-				_drunk_ghost_t[i] = -1.0
-				if is_instance_valid(g): g.visible = false
-				continue
-			_drunk_ghost_t[i] = t
-			rem_d += 1
-			g.modulate.a = 0.45 * (1.0 - t / 0.22)
-		_drunk_ghost_active_cnt = rem_d
-
-
 func _spawn_dust() -> void:
-	# PL-03: Zero-GC pooled landing sparks — zero create_tween() / lambda allocs per landing
+	# PL-03: Use pre-allocated spark pool — no Sprite2D.new() or add_child per landing
 	if _is_headless or _seek_silent(): return
 	if _spark_pool.is_empty(): return
 	for i in 6:
@@ -2063,27 +1985,29 @@ func _spawn_dust() -> void:
 		var p : Sprite2D = _spark_pool[_sidx]
 		_spark_idx = (_sidx + 1) % _spark_pool.size()
 		if not is_instance_valid(p): continue
-		var sx : float = global_position.x + _visual_rng.randf_range(-_vw * 0.03, _vw * 0.03)
-		var sy : float = global_position.y + _vh * 0.0125
-		var angle  := _visual_rng.randf_range(PI * 0.85, PI * 1.15) + (i - 3) * 0.22
-		var speed  := _visual_rng.randf_range(_vh * 0.069, _vh * 0.15)
-		var dur    := _visual_rng.randf_range(0.22, 0.38)
 		p.scale    = Vector2(1.0, 1.0)
 		p.modulate = Color(1.0, 1.0, 1.0, 1.0)
-		p.global_position = Vector2(sx, sy)
 		p.visible  = true
-		if _spark_t[_sidx] < 0.0:
-			_spark_active_cnt += 1
-		_spark_t[_sidx]   = 0.0
-		_spark_dur[_sidx] = dur
-		_spark_sx[_sidx]  = sx
-		_spark_sy[_sidx]  = sy
-		_spark_dx[_sidx]  = cos(angle) * speed * dur
-		_spark_dy[_sidx]  = sin(angle) * speed * dur
+		p.global_position = global_position + Vector2(_visual_rng.randf_range(-_vw * 0.03, _vw * 0.03), _vh * 0.0125)
+		var angle  := _visual_rng.randf_range(PI * 0.85, PI * 1.15) + (i - 3) * 0.22
+		var speed  := _visual_rng.randf_range(_vh * 0.069, _vh * 0.15)
+		var vel    := Vector2(cos(angle), sin(angle)) * speed
+		var dur    := _visual_rng.randf_range(0.22, 0.38)
+		# PERF-TW: kill previous tween on this slot and recreate — avoids orphaned Tween allocs
+		var _old_stw : Tween = _spark_tween_pool[_sidx]
+		if _old_stw and _old_stw.is_valid(): _old_stw.kill()
+		var tw := create_tween()
+		_spark_tween_pool[_sidx] = tw
+		if tw:
+			tw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+			tw.tween_property(p, "global_position", p.global_position + vel * dur, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			tw.parallel().tween_property(p, "scale", Vector2(2.5, 2.5), dur * 0.7)
+			tw.parallel().tween_property(p, "modulate:a", 0.0, dur)
+			tw.tween_callback(func(): if is_instance_valid(p): p.visible = false)
 
 
 func _spawn_trail() -> void:
-	# PL-04: Zero-GC pooled flight trail ghosts — zero create_tween() / lambda allocs
+	# PL-04: Use pre-allocated trail pool — no Sprite2D.new() or add_child per frame
 	if _is_headless or _seek_silent(): return
 	if not is_instance_valid(_anim_sprite): return
 	if _trail_pool.is_empty(): return
@@ -2093,23 +2017,29 @@ func _spawn_trail() -> void:
 	if not sf.has_animation(anim_name): return
 	var frame_idx := _anim_sprite.frame
 	if frame_idx >= sf.get_frame_count(anim_name): return
+	var ghost : Sprite2D = _trail_pool[_trail_idx]
 	var _tidx : int = _trail_idx
-	var ghost : Sprite2D = _trail_pool[_tidx]
-	_trail_idx = (_tidx + 1) % _trail_pool.size()
+	_trail_idx = (_trail_idx + 1) % _trail_pool.size()
 	if not is_instance_valid(ghost): return
 	ghost.texture  = sf.get_frame_texture(anim_name, frame_idx)
 	ghost.scale    = _anim_sprite.scale * (1.0 / _anim_sprite.scale.x) * 0.26
 	ghost.flip_h   = _anim_sprite.flip_h
 	ghost.modulate = Color(0.5, 0.8, 1.0, 0.35)
-	ghost.global_position = global_position
 	ghost.visible  = true
-	if _trail_t[_tidx] < 0.0:
-		_trail_active_cnt += 1
-	_trail_t[_tidx] = 0.0
+	ghost.global_position = global_position
+	# PERF-TW: kill previous tween on this slot and reuse
+	var _old_tw : Tween = _trail_tween_pool[_tidx]
+	if _old_tw and _old_tw.is_valid(): _old_tw.kill()
+	var tw := create_tween()
+	_trail_tween_pool[_tidx] = tw
+	if tw:
+		tw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+		tw.tween_property(ghost, "modulate:a", 0.0, 0.18).set_trans(Tween.TRANS_LINEAR)
+		tw.tween_callback(func(): if is_instance_valid(ghost): ghost.visible = false)
 
 
 func _spawn_drunk_ghost() -> void:
-	# PL-05: Zero-GC pooled drunk ghost echoes — zero create_tween() / lambda allocs
+	# PL-05: Use pre-allocated drunk ghost pool — no Sprite2D.new() or add_child per trigger
 	if _is_headless or _seek_silent(): return
 	if not is_instance_valid(_anim_sprite): return
 	if _drunk_ghost_pool.is_empty(): return
@@ -2122,20 +2052,21 @@ func _spawn_drunk_ghost() -> void:
 	var tex := sf.get_frame_texture(anim_name, frame_idx)
 
 	for i in 2:
-		var _didx : int = _drunk_ghost_idx
-		var ghost : Sprite2D = _drunk_ghost_pool[_didx]
-		_drunk_ghost_idx = (_didx + 1) % _drunk_ghost_pool.size()
+		var ghost : Sprite2D = _drunk_ghost_pool[_drunk_ghost_idx]
+		_drunk_ghost_idx = (_drunk_ghost_idx + 1) % _drunk_ghost_pool.size()
 		if not is_instance_valid(ghost): continue
 		ghost.texture  = tex
 		ghost.scale    = _anim_sprite.scale
 		ghost.flip_h   = _anim_sprite.flip_h
 		ghost.modulate = Color(1.2, 0.4, 0.3, 0.45) if i == 0 else Color(0.3, 0.6, 1.2, 0.45)
+		ghost.visible  = true
 		var offset_x := (-1 if i == 0 else 1) * _vw * 0.018
 		ghost.global_position = global_position + Vector2(_anim_sprite.position.x + offset_x, _anim_sprite.position.y)
-		ghost.visible  = true
-		if _drunk_ghost_t[_didx] < 0.0:
-			_drunk_ghost_active_cnt += 1
-		_drunk_ghost_t[_didx] = 0.0
+		var tw := ghost.create_tween()
+		if tw:
+			tw.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+			tw.tween_property(ghost, "modulate:a", 0.0, 0.22).set_trans(Tween.TRANS_LINEAR)
+			tw.tween_callback(func(): if is_instance_valid(ghost): ghost.visible = false)
 
 
 func _update_camera_drift(delta: float) -> void:

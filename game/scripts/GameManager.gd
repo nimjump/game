@@ -197,7 +197,6 @@ var _replay_mode      : ReplayMode = ReplayMode.OFF
 var _is_seeking       : bool = false  # true during seek_to_tick silent loop — suppresses tweens
 var _replay_log       : PackedByteArray = PackedByteArray()  
 var _last_tick_ms     : int = 0   # real timestamp (for time_scale detection)
-var _pause_start_ms   : int = 0   # tracks pause start so resume shifts _last_tick_ms cleanly
 var _after_delta_marker : bool = false  # true for exactly one tick after writing a delta marker — prevents extending into marker bytes
 var _replay_tick_count : int = 0   # how many ticks recorded / played
 var _rle_run_pos      : int = 0   # PLAYING: current RLE byte position
@@ -659,56 +658,6 @@ func refresh_holiday_items() -> void:
 		_boss_manager.call("refresh_holiday_loot")
 
 
-var _vis_anim_time : float = 0.0
-
-func _process(delta: float) -> void:
-	# Strictly visual-only (never runs headless or during seek_to_tick — 0 determinism impact).
-	if _is_headless or _is_seeking: return
-	if camera == null or not is_instance_valid(camera): return
-	var dt := minf(delta, 0.05)
-	_vis_anim_time += dt
-	var boss_active : bool = is_instance_valid(_boss_manager) and _boss_manager.is_active()
-	var cam_y : float = camera.position.y
-	var cull_margin : float = VH * 0.78
-
-	# 1. Off-screen visual culling for platforms & enemies (outside boss fights)
-	if not boss_active:
-		for plat in _platforms:
-			if is_instance_valid(plat):
-				var on_scr := absf(plat.position.y - cam_y) <= cull_margin
-				if plat.visible != on_scr:
-					plat.visible = on_scr
-		for e in _enemies:
-			if is_instance_valid(e) and not bool(e.get("_removed")):
-				var on_scr := absf(e.position.y - cam_y) <= cull_margin
-				if e.visible != on_scr:
-					e.visible = on_scr
-
-	# 2. Shared zero-Tween visual animation + culling for on-screen items & lucky cards
-	var card_bob_sin : float = sin(_vis_anim_time * 5.236)
-	for entry in _interactables:
-		if entry["used"]: continue
-		var area : Node = entry["area"]
-		if not is_instance_valid(area): continue
-		var etype : String = entry["type"]
-		if etype == "item":
-			var on_scr := boss_active or absf(area.position.y - cam_y) <= cull_margin
-			if area.visible != on_scr:
-				area.visible = on_scr
-			if on_scr and area is Item:
-				(area as Item).update_visual_anim(_vis_anim_time)
-		elif etype == "card":
-			var on_scr := boss_active or absf(area.position.y - cam_y) <= cull_margin
-			if area.visible != on_scr:
-				area.visible = on_scr
-			if on_scr:
-				var cd = entry["data"]
-				if cd is Dictionary:
-					var anim_n = cd.get("anim")
-					if is_instance_valid(anim_n):
-						anim_n.position.y = card_bob_sin * float(cd.get("bob_amp", VH * 0.00625))
-
-
 # ───────────────────────────────────────────────────────────────────
 #  MAIN LOOP
 # ───────────────────────────────────────────────────────────────────
@@ -734,11 +683,11 @@ func _physics_process(_delta: float) -> void:
 func _run_one_tick() -> void:
 	# GM-RT: compute player_ready once; direct field access avoids .get() string lookup
 	var player_ready : bool = is_instance_valid(player) and player._initialized
-	# DETERMINISM FIX: Never tick moving platforms or gameplay while idle in lobby
-	# (before player.activate() sets _initialized=true). Otherwise moving platforms
-	# advance _move_ticks during menu wait + UI fade-out while server replay starts
-	# at _move_ticks=0, causing ~50% of normal runs to desync and get flagged!
-	if not player_ready and not calib_mode:
+	# DETERMINISM FIX: Never advance moving platforms, _manage_platforms(), camera,
+	# or timers while the player is still idle in the lobby (`player._initialized == false`).
+	# Otherwise moving platforms spawned in the initial screen drift by N lobby ticks
+	# compared to headless server replay (which calls player.activate() immediately at tick 0).
+	if not player_ready:
 		return
 	if is_instance_valid(_boss_manager) and _boss_manager.is_active():
 		# Boss mode runs natively inside the EXACT same 60Hz deterministic tick + RLE replay pipeline!
@@ -751,7 +700,7 @@ func _run_one_tick() -> void:
 				return  # Replay log ended cleanly
 		_boss_manager.simulate_boss_tick(boss_rdir, _last_tick_fire)
 		_powerup_hud_tick += 1
-		if _powerup_hud_tick >= 2:
+		if _powerup_hud_tick >= 3:
 			_powerup_hud_tick = 0
 			_update_powerup_hud()
 		# Run divergence check during boss ticks too so live vs replay stays 0-drift verified
@@ -775,8 +724,6 @@ func _run_one_tick() -> void:
 		return
 
 	_simulate_gm_tick()
-	if _game_over:
-		return
 	# Tick platforms FIRST so moving platforms update prev_pos/delta_pos before player & enemies resolve!
 	for i in range(_platforms.size() - 1, -1, -1):
 		var plat := _platforms[i]
@@ -1128,9 +1075,10 @@ func _simulate_gm_tick() -> void:
 					print("[FALL_OFF] tick=%d score=%d cam_y=%.1f player=(%.1f,%.1f) vel_y=%.1f nearest=(%.1f,%.1f) dist=%.1f xoverlap_y=%.1f xoverlap_dist=%.1f" % [_replay_tick, score, _sim_cam_y, player.position.x, player.position.y, player.velocity.y, nearest_plat_x, nearest_plat_y, nearest_plat_dist, xoverlap_plat_y, xoverlap_plat_dist])
 				player.die()
 
-	# Powerup HUD: 60 tick'ten 2'de bir güncelle = 30 FPS (pürüzsüz geri sayım)
+	# Powerup HUD: 60 tick'ten 3'te bir güncelle = 20 FPS
+	# queue_redraw her tick tetiklenirse gereksiz draw call — 20 FPS yeterince smooth
 	_powerup_hud_tick += 1
-	if _powerup_hud_tick >= 2:
+	if _powerup_hud_tick >= 3:
 		_powerup_hud_tick = 0
 		_update_powerup_hud()
 	_manage_platforms()
@@ -1864,6 +1812,12 @@ func _spawn_spinning_card(spawn_pos: Vector2, plat: Node2D = null) -> void:
 		area.add_child(anim)
 		anim_ref = anim
 
+		var bob := anim.create_tween()
+		bob.set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+		bob.set_loops()
+		bob.tween_property(anim, "position:y", -VH * 0.00625, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		bob.tween_property(anim, "position:y",  VH * 0.00625, 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
 	_interactables.append({
 		"area": area, "type": "card",
 		"data": {
@@ -1871,7 +1825,6 @@ func _spawn_spinning_card(spawn_pos: Vector2, plat: Node2D = null) -> void:
 			"fx_color": fx_color,
 			"anim": anim_ref,
 			"sf": sf_ref,
-			"bob_amp": VH * 0.00625,
 			"result_slot": result_slot,
 			"plat": plat,
 			"offset": Vector2(0, -VH * 0.06),
@@ -2721,19 +2674,11 @@ func _perform_revive_state() -> void:
 
 
 func set_gameplay_paused(paused: bool) -> void:
-	if paused == _gameplay_paused:
-		return
 	_gameplay_paused = paused
-	if paused:
-		_pause_start_ms = Time.get_ticks_msec()
-	else:
+	if not paused:
 		_kb_left_pending = false
 		_kb_right_pending = false
-		# Shift _last_tick_ms by the pause duration instead of resetting to now;
-		# resetting mid-60-tick-bucket made the remaining ticks look <400ms (false timescale_fast).
-		if _pause_start_ms > 0 and _last_tick_ms > 0:
-			_last_tick_ms += maxi(0, Time.get_ticks_msec() - _pause_start_ms)
-		_pause_start_ms = 0
+		_last_tick_ms = Time.get_ticks_msec()
 
 
 func revive_player() -> void:
@@ -3235,7 +3180,6 @@ func _init_game_from_seed() -> void:
 	_replay_tick        = 0   # kept in sync with _replay_tick_count during PLAYING
 	_replay_tick_count  = 0
 	_last_tick_ms       = 0
-	_pause_start_ms     = 0
 	_after_delta_marker = false
 	_rle_run_rem        = 0
 	_rle_run_val        = 0
@@ -3543,7 +3487,6 @@ func prep_worker_job() -> void:
 	_rle_run_rem        = 0
 	_rle_run_val        = 0
 	_last_tick_ms       = 0
-	_pause_start_ms     = 0
 	_after_delta_marker = false
 	_enemy_spawn_counter    = 0
 	highest_y               = 0
@@ -3863,13 +3806,13 @@ func _submit_session() -> void:
 	if main_node_ref and main_node_ref.get("_char_index") != null:
 		char_idx = int(main_node_ref.get("_char_index"))
 
-	# Gyro-only movement ramp — MUST report the exact flag Player.gd actually
-	# simulated with during this run (not a live UI setting that might have
-	# changed after _init_game_from_seed), so client and server always match.
-	var gyro_active : bool = _replay_gyro_active
-	if is_instance_valid(player) and player.get("_gyro_control_active_run") != null:
-		gyro_active = bool(player.get("_gyro_control_active_run"))
-	elif main_node_ref and main_node_ref.get("_control_mode") != null:
+	# Gyro-only movement ramp (see Player.gd's set_gyro_control_active doc
+	# comment) — recorded once per match here, same pattern as char_idx just
+	# above, so the server's replay verification knows whether to apply the
+	# ramp too. Read live off Main's current control-mode setting — safe
+	# because it can't change mid-match (no in-run UI for it).
+	var gyro_active : bool = false
+	if main_node_ref and main_node_ref.get("_control_mode") != null:
 		gyro_active = (str(main_node_ref.get("_control_mode")) == "gyro")
 
 	var replay_b64 := ""
