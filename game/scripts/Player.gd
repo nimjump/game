@@ -1012,6 +1012,10 @@ func _run_idle_loop() -> void:
 
 
 func activate() -> void:
+	# DETERMINISM FIX: Idempotency guard — never zero velocity or reset landing
+	# gates if the player is already active in a live/recorded run.
+	if _initialized:
+		return
 	if _idle_tween:
 		_idle_tween.kill()
 		_idle_tween = null

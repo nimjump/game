@@ -3855,8 +3855,12 @@ func _on_gm_ready() -> void:
 	if is_instance_valid(_play_btn):
 		_play_btn.disabled = false
 		_play_btn.text = "PLAY"
-	if _started and _player and _player.has_method("activate"):
+	if _started and is_instance_valid(_ui_layer) and not _ui_layer.visible and _player and _player.has_method("activate"):
 		if not _player.get("_initialized"):
+			if _player.has_method("set_char"):
+				_player.call("set_char", _char_index)
+			if _player.has_method("set_gyro_control_active"):
+				_player.call("set_gyro_control_active", _control_mode == "gyro")
 			print("[MAIN] calling activate()")
 			_player.activate()
 
@@ -7341,6 +7345,12 @@ func _do_start_game(forced_seed: int = 0) -> void:
 			# normal "lobby is already a live session, Play just activates
 			# it" flow always works, no reload/flash.
 			if forced_seed == 0 and platforms_ready and is_recording and _player and _player.has_method("activate"):
+				# DETERMINISM FIX: Never double-activate a player that is already
+				# running/recording — a second activate() zeroes velocity mid-air
+				# after N ticks have already been written to _replay_log, shifting
+				# the entire run vs headless server verification.
+				if bool(_player.get("_initialized")):
+					return
 				# BELT-AND-SUSPENDERS ("stop replaye basmadan çıkıyor... o
 				# reset play butonuna basıncada olmalı"): stop_replay() now
 				# resets is_dead/lives on every exit that actually CALLS it,

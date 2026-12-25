@@ -1269,8 +1269,7 @@ func _wingman_ai(_delta: float) -> void:
 	else:
 		# Full 2D chase — bob is stopped on aggro so no Y conflict
 		var dir : Vector2 = (p.global_position - global_position).normalized()
-		if is_instance_valid(_anim):
-			_anim_flip(dir.x)
+		_anim_flip(dir.x)
 		global_position = global_position.move_toward(p.global_position, WINGMAN_CHASE_SPEED * FIXED_DELTA)
 		# Out of range — return to start
 		if dist_sq > chase_sq * 1.69:
@@ -1362,8 +1361,8 @@ func _ground_chase_step(aggro_range: float, chase_speed: float,
 		var at_right_edge : bool = dir > 0.0 and global_position.x >= right_x - 0.5
 		if at_left_edge or at_right_edge:
 			global_position.x = clampf(global_position.x, left_x, right_x)
+			_anim_flip(dx)   # keep facing the player
 			if is_instance_valid(_anim):
-				_anim_flip(dx)   # keep facing the player
 				_play_idle_or_walk(true)
 			return true
 		# BUG FIX: when the enemy is close enough that a single step would carry
@@ -1382,8 +1381,8 @@ func _ground_chase_step(aggro_range: float, chase_speed: float,
 			new_x = global_position.x + dir * step
 		new_x = clampf(new_x, left_x, right_x)
 		global_position.x = new_x
+		_anim_flip(dx)
 		if is_instance_valid(_anim):
-			_anim_flip(dx)
 			_play_idle_or_walk(abs(dx) <= step)
 		return true
 
@@ -1509,7 +1508,7 @@ func _cloud_ai(_delta: float) -> void:
 		global_position.y = minf(global_position.y + y_speed * 0.3, target_y)
 
 	# Direction animation
-	if is_instance_valid(_anim) and abs(dx) > 2.0:
+	if abs(dx) > 2.0:
 		_anim_flip(dx)
 
 	# Rain: player is below us (dy > 0) and close on X
@@ -1588,8 +1587,7 @@ func _bee_ai(_delta: float) -> void:
 	# RETURNING home — fly back at the bee's own speed (smooth, no teleport).
 	if _bee_returning:
 		var dir2 : Vector2 = (_bee_home_pos - global_position)
-		if is_instance_valid(_anim):
-			_anim_flip(dir2.x)
+		_anim_flip(dir2.x)
 		global_position = global_position.move_toward(_bee_home_pos, BEE_RETURN_SPEED * FIXED_DELTA)
 		# Arrived home → resume patrol from home position.
 		if global_position.distance_squared_to(_bee_home_pos) < 1.0:
@@ -1609,8 +1607,7 @@ func _bee_ai(_delta: float) -> void:
 		# Full 2D chase — bob is stopped on aggro so no Y conflict
 		_bee_chase_timer -= FIXED_DELTA
 		var dir : Vector2 = (p.global_position - global_position).normalized()
-		if is_instance_valid(_anim):
-			_anim_flip(dir.x)
+		_anim_flip(dir.x)
 		global_position = global_position.move_toward(p.global_position, BEE_CHASE_SPEED * FIXED_DELTA)
 		# Time up or out of range → start flying back home at return speed.
 		if _bee_chase_timer <= 0.0 or dist_sq > aggro_sq * 2.25:
@@ -1648,8 +1645,7 @@ func _fly_ai(_delta: float) -> void:
 	else:
 		# Full 2D chase — bob is stopped on aggro so no Y conflict
 		var dir : Vector2 = (p.global_position - global_position).normalized()
-		if is_instance_valid(_anim):
-			_anim_flip(dir.x)
+		_anim_flip(dir.x)
 		global_position = global_position.move_toward(p.global_position, FLY_CHASE_SPEED * FIXED_DELTA)
 
 
@@ -1902,8 +1898,8 @@ func _frog_do_jump_same_platform(dir: float) -> void:
 	_xclamp_disabled = true
 	_stop_patrol()
 	_move_cancel()
+	_anim_flip(dir)
 	if is_instance_valid(_anim):
-		_anim_flip(dir)
 		var sf := _anim.sprite_frames
 		if sf and sf.has_animation("walk"):
 			_anim_play("walk")
@@ -1977,8 +1973,7 @@ func _slime_fire_ai(_delta: float) -> void:
 			var dir : float = signf(p.global_position.x - global_position.x)
 			var new_x : float = global_position.x + dir * _vw * 0.09 * FIXED_DELTA
 			global_position.x = _clamp_x_to_platform(new_x, _vw * 0.02)
-			if is_instance_valid(_anim):
-				_anim_flip(dir)
+			_anim_flip(dir)
 			return
 
 	if _slime_fire_resting:
@@ -2527,8 +2522,8 @@ func _ladybug_ai(_delta: float) -> void:
 			# ── Platforma doğru bak (iniş boyunca bu yönde kalır) ────
 			var face_dir : float = signf(land_x - from_pos.x)
 			if face_dir == 0.0: face_dir = 1.0
+			_anim_flip(face_dir)
 			if not _is_headless and is_instance_valid(_anim):
-				_anim_flip(face_dir)
 				if sf and sf.has_animation("fly"): _anim_play("fly")
 
 			# ── İniş arkı: kuş gibi hafif yaylanarak süzülür ─────────
@@ -2544,8 +2539,7 @@ func _ladybug_ai(_delta: float) -> void:
 
 			# İlk yarı: tepeye çık (hız kazanır)
 			_move_to(peak, _land_time * 0.38, false, true, false, func():
-				if not _is_headless and is_instance_valid(_anim):
-					_anim_flip(face_dir)
+				_anim_flip(face_dir)
 			)
 			# İkinci yarı: platforma yavaşlayarak kon
 			_move_to(land_pos, _land_time * 0.62, true, true, false, func():
@@ -2765,8 +2759,7 @@ func _spider_web_jump_to(target_plat: Node) -> void:
 	_spider_target_rel_offset = web_attach_pos - target_plat.global_position
 	_spider_land_rel_offset   = land_pos - target_plat.global_position
 
-	if is_instance_valid(_anim):
-		_anim_flip(signf(land_x - global_position.x))
+	_anim_flip(signf(land_x - global_position.x))
 
 	if not _is_headless:
 		if is_instance_valid(_spider_web_line):
