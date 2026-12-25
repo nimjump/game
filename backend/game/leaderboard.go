@@ -86,6 +86,7 @@ func (s *Store) SaveLeaderboardConfig(cfg models.LeaderboardConfig) error {
 	s.lbCfgVal = cfg
 	s.lbCfgLoaded = true
 	s.lbCfgMu.Unlock()
+	s.lbVersion.Add(1)
 	return nil
 }
 
@@ -303,12 +304,13 @@ func (s *Store) GetLeaderboard(periodType, period string, limit int) ([]LBEntry,
 // GetLeaderboardPaged (flagged/unverified/pending sessions excluded, one
 // best score per player) so ranks always agree with the real leaderboard.
 // len(map) is also the total number of ranked players for that period.
-const lbCacheTTL = 3 * time.Second
+const lbCacheTTL = 15 * time.Second
 
 func (s *Store) invalidateLeaderboardCache() {
 	s.lbCacheMu.Lock()
 	s.lbCache = make(map[string]lbCacheEntry)
 	s.lbCacheMu.Unlock()
+	s.lbVersion.Add(1)
 }
 
 func resolveLeaderboardPeriod(periodType, period string) string {
@@ -433,6 +435,26 @@ func (s *Store) batchNicknames(page []SessionSummary, self string) map[string]st
 		return nil
 	})
 	return out
+}
+
+// PlayerRankForPeriod returns a single player's 1-based rank for a period
+// (or 0 if unranked) without allocating a full map[string]int.
+func (s *Store) PlayerRankForPeriod(periodType, period, playerID string) int {
+	if playerID == "" {
+		return 0
+	}
+	entries := s.getRankedLeaderboardSummaries(periodType, period)
+	for i := range entries {
+		e := &entries[i]
+		pid := e.PlayerID
+		if pid == "" {
+			pid = e.SessionID
+		}
+		if pid == playerID {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 func (s *Store) RankMapForPeriod(periodType, period string) map[string]int {

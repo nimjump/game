@@ -79,6 +79,18 @@ func releaseReplaySlot(playerID string) {
 type Server struct {
 	Store *game.Store
 	rl    *RateLimiter
+
+	devModeCacheMu  sync.RWMutex
+	devModeCacheRaw []byte
+	devModeCacheAt  time.Time
+	devModeCacheVer uint64
+
+	prizesCacheMu  sync.RWMutex
+	prizesCacheRaw []byte
+	prizesCacheVer uint64
+
+	lbRespCacheMu sync.RWMutex
+	lbRespCache   map[lbRespKey]lbRespCacheEntry
 }
 
 func (s *Server) Register(r *router.Router) {
@@ -259,17 +271,11 @@ func (s *Server) StartBackgroundServices() {
 	log.Printf("[STARTUP] background services started (retry loop + balance monitor + leaderboard payout loop + cloudflare ip refresher)")
 }
 
-var (
-	devModeCacheMu  sync.RWMutex
-	devModeCacheRaw []byte
-	devModeCacheAt  time.Time
-)
-
-func invalidateDevModeCache() {
-	devModeCacheMu.Lock()
-	devModeCacheRaw = nil
-	devModeCacheAt = time.Time{}
-	devModeCacheMu.Unlock()
+func (s *Server) invalidateDevModeCache() {
+	s.devModeCacheMu.Lock()
+	s.devModeCacheRaw = nil
+	s.devModeCacheAt = time.Time{}
+	s.devModeCacheMu.Unlock()
 }
 
 // GET /backend/developer-mode — public, read-only status endpoint. Also
@@ -277,37 +283,48 @@ func invalidateDevModeCache() {
 // a new game should be blocked) and the leaderboard on/off flags.
 func (s *Server) handleDeveloperModeGet(ctx *fasthttp.RequestCtx) {
 	now := time.Now()
-	devModeCacheMu.RLock()
-	if len(devModeCacheRaw) > 0 && now.Sub(devModeCacheAt) < 3*time.Second {
-		raw := devModeCacheRaw
-		devModeCacheMu.RUnlock()
+	ver := s.Store.LeaderboardVersion()
+	s.devModeCacheMu.RLock()
+	if len(s.devModeCacheRaw) > 0 && s.devModeCacheVer == ver && now.Sub(s.devModeCacheAt) < 15*time.Second {
+		raw := s.devModeCacheRaw
+		s.devModeCacheMu.RUnlock()
 		ctx.SetContentType("application/json")
 		ctx.SetStatusCode(200)
 		ctx.Response.SetBodyRaw(raw)
 		return
 	}
-	devModeCacheMu.RUnlock()
+	s.devModeCacheMu.RUnlock()
 
 	on := s.Store.GetDeveloperMode()
 	cfg := s.Store.GetAppConfig()
-	raw, err := json.Marshal(map[string]any{
-		"developer_mode":             on,
-		"message":                    "We're currently updating the game. Come back soon!",
-		"update_active":              cfg.UpdateActive,
-		"update_message":             "Game updating. Please check back shortly — thanks for your patience!",
-		"daily_leaderboard_enabled":  cfg.DailyLeaderboardEnabled,
-		"weekly_leaderboard_enabled": cfg.WeeklyLeaderboardEnabled,
-		"boss_bounty_reward_nim":     s.Store.BossBountyRewardNIM(),
-		"boss_kill_reward_nim":       s.Store.BossKillRewardNIM(),
+	raw, err := json.Marshal(struct {
+		DeveloperMode            bool    `json:"developer_mode"`
+		Message                  string  `json:"message"`
+		UpdateActive             bool    `json:"update_active"`
+		UpdateMessage            string  `json:"update_message"`
+		DailyLeaderboardEnabled  bool    `json:"daily_leaderboard_enabled"`
+		WeeklyLeaderboardEnabled bool    `json:"weekly_leaderboard_enabled"`
+		BossBountyRewardNIM      float64 `json:"boss_bounty_reward_nim"`
+		BossKillRewardNIM        float64 `json:"boss_kill_reward_nim"`
+	}{
+		DeveloperMode:            on,
+		Message:                  "We're currently updating the game. Come back soon!",
+		UpdateActive:             cfg.UpdateActive,
+		UpdateMessage:            "Game updating. Please check back shortly — thanks for your patience!",
+		DailyLeaderboardEnabled:  cfg.DailyLeaderboardEnabled,
+		WeeklyLeaderboardEnabled: cfg.WeeklyLeaderboardEnabled,
+		BossBountyRewardNIM:      s.Store.BossBountyRewardNIM(),
+		BossKillRewardNIM:        s.Store.BossKillRewardNIM(),
 	})
 	if err != nil {
 		writeErr(ctx, 500, "marshal_error")
 		return
 	}
-	devModeCacheMu.Lock()
-	devModeCacheRaw = raw
-	devModeCacheAt = now
-	devModeCacheMu.Unlock()
+	s.devModeCacheMu.Lock()
+	s.devModeCacheRaw = raw
+	s.devModeCacheAt = now
+	s.devModeCacheVer = ver
+	s.devModeCacheMu.Unlock()
 
 	ctx.SetContentType("application/json")
 	ctx.SetStatusCode(200)
@@ -328,7 +345,7 @@ func (s *Server) handleDeveloperModeSet(ctx *fasthttp.RequestCtx) {
 		writeErr(ctx, 500, "save_error")
 		return
 	}
-	invalidateDevModeCache()
+	s.invalidateDevModeCache()
 	log.Printf("[ADMIN] developer_mode=%v", req.Enabled)
 	writeJSON(ctx, 200, map[string]any{"ok": true, "developer_mode": req.Enabled})
 }
@@ -341,9 +358,13 @@ func writeJSON(ctx *fasthttp.RequestCtx, status int, v any) {
 	_ = json.NewEncoder(ctx).Encode(v)
 }
 
+type errResponse struct {
+	Error string `json:"error"`
+}
+
 func writeErr(ctx *fasthttp.RequestCtx, status int, msg string) {
 	log.Printf("[ERR] %d %s %s -> %s", status, ctx.Method(), ctx.Path(), msg)
-	writeJSON(ctx, status, map[string]string{"error": msg})
+	writeJSON(ctx, status, errResponse{Error: msg})
 }
 
 // maxReplaySubmitTicks — hard cap on the RLE-decoded tick count a submitted
@@ -862,12 +883,36 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 
 
 func (s *Server) handleLeaderboardPrizes(ctx *fasthttp.RequestCtx) {
+	ver := s.Store.LeaderboardVersion()
+	s.prizesCacheMu.RLock()
+	if len(s.prizesCacheRaw) > 0 && s.prizesCacheVer == ver {
+		raw := s.prizesCacheRaw
+		s.prizesCacheMu.RUnlock()
+		ctx.SetContentType("application/json")
+		ctx.SetStatusCode(200)
+		ctx.Response.SetBodyRaw(raw)
+		return
+	}
+	s.prizesCacheMu.RUnlock()
+
 	cfg, err := s.Store.GetLeaderboardConfig()
 	if err != nil {
 		writeErr(ctx, 500, "config_error")
 		return
 	}
-	writeJSON(ctx, 200, cfg)
+	raw, merr := json.Marshal(cfg)
+	if merr != nil {
+		writeErr(ctx, 500, "marshal_error")
+		return
+	}
+	s.prizesCacheMu.Lock()
+	s.prizesCacheRaw = raw
+	s.prizesCacheVer = ver
+	s.prizesCacheMu.Unlock()
+
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(200)
+	ctx.Response.SetBodyRaw(raw)
 }
 
 // ClampReplayVerifiedRewards bounds server-replay-verified boss defeats and chest pickups

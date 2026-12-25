@@ -394,6 +394,7 @@ func (s *Store) SaveAppConfig(cfg AppConfig) error {
 	s.appCfgVal = cloneAppConfig(cfg)
 	s.appCfgLoaded = true
 	s.appCfgMu.Unlock()
+	s.BumpLeaderboardVersion()
 	return nil
 }
 

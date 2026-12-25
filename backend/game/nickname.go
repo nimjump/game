@@ -146,6 +146,9 @@ func (s *Store) SetNickname(playerID, nickname string) (*models.PlayerNickname, 
 		// Save reverse index
 		return txn.Set([]byte(keyNicknameIdx+nickname), []byte(playerID))
 	})
+	if err == nil {
+		s.BumpLeaderboardVersion()
+	}
 	return pn, err
 }
 

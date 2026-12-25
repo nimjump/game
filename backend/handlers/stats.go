@@ -10,6 +10,7 @@ package handlers
 
 import (
 	"cmp"
+	"encoding/json"
 	"log"
 	"slices"
 	"strconv"
@@ -20,6 +21,21 @@ import (
 	"nimjump-backend/game"
 	"nimjump-backend/models"
 )
+
+type lbRespKey struct {
+	periodType string
+	period     string
+	limit      int
+	offset     int
+}
+
+type lbRespCacheEntry struct {
+	version  uint64
+	raw      []byte
+	cachedAt time.Time
+}
+
+const lbRespCacheTTL = 15 * time.Second
 
 // GET /bj/stats?player_id=xxx[&period_type=daily|weekly|alltime][&period=2026-06-28]
 //
@@ -52,7 +68,7 @@ func (s *Server) handleStats(ctx *fasthttp.RequestCtx) {
 	}
 
 	// ── Session istatistikleri ────────────────────────────────────────────────
-	sessions := s.Store.ListSummaries(false, 0)
+	sessions := s.Store.ListPlayerSummaries(playerID)
 	var bestScore, totalGames, totalTicks, totalKills, totalPlatforms int
 	var lastPlayedAt int64
 	var bestSessionID string
@@ -115,10 +131,9 @@ func (s *Server) handleStats(ctx *fasthttp.RequestCtx) {
 	}
 
 	// ── Leaderboard sıralaması ────────────────────────────────────────────────
-	// Use RankMapForPeriod (reads cached ranked summaries with ZERO BadgerDB
-	// nickname lookups) instead of GetLeaderboardPaged(..., 0, 0) which fetched
-	// every player's nickname just to find 1 rank.
-	rank := s.Store.RankMapForPeriod(periodType, period)[playerID]
+	// Use PlayerRankForPeriod (reads cached ranked summaries with ZERO map or
+	// BadgerDB nickname allocations).
+	rank := s.Store.PlayerRankForPeriod(periodType, period, playerID)
 
 	// ── Daily earn cap ────────────────────────────────────────────────────────
 	capStats := s.Store.GetDailyCapStats(playerID)
@@ -254,7 +269,46 @@ func (s *Server) handleLeaderboard(ctx *fasthttp.RequestCtx) {
 		selfPlayerID = s.tokenPlayerID(ctx)
 	}
 
-	entries, err := s.Store.GetLeaderboardPaged(periodType, period, limit, offset, selfPlayerID)
+	// Pre-marshaled JSON byte cache: if no self entry needs to be appended
+	// outside the requested page (guest, unranked player, or player already
+	// inside [offset+1 .. offset+limit]), the response is byte-identical to
+	// the public page and can be served directly without BadgerDB lookups or
+	// JSON marshaling. Invalidated immediately via Store.LeaderboardVersion()
+	// on score submit, delete, reset, nickname change, or config change.
+	usePublicCache := selfPlayerID == ""
+	if !usePublicCache {
+		rank := s.Store.PlayerRankForPeriod(periodType, period, selfPlayerID)
+		if rank == 0 || (rank > offset && rank <= offset+limit) {
+			usePublicCache = true
+		}
+	}
+
+	lbVer := s.Store.LeaderboardVersion()
+	cacheKey := lbRespKey{
+		periodType: periodType,
+		period:     period,
+		limit:      limit,
+		offset:     offset,
+	}
+	if usePublicCache {
+		now := time.Now()
+		s.lbRespCacheMu.RLock()
+		if cached, ok := s.lbRespCache[cacheKey]; ok && cached.version == lbVer && now.Sub(cached.cachedAt) < lbRespCacheTTL {
+			raw := cached.raw
+			s.lbRespCacheMu.RUnlock()
+			ctx.SetContentType("application/json")
+			ctx.SetStatusCode(200)
+			ctx.Response.SetBodyRaw(raw)
+			return
+		}
+		s.lbRespCacheMu.RUnlock()
+	}
+
+	querySelf := selfPlayerID
+	if usePublicCache {
+		querySelf = ""
+	}
+	entries, err := s.Store.GetLeaderboardPaged(periodType, period, limit, offset, querySelf)
 	if err != nil {
 		writeErr(ctx, 500, "leaderboard_error")
 		return
@@ -274,18 +328,44 @@ func (s *Server) handleLeaderboard(ctx *fasthttp.RequestCtx) {
 		enabled = appCfg.WeeklyLeaderboardEnabled
 	}
 
-	log.Printf("[LEADERBOARD] period_type=%s period=%s offset=%d limit=%d count=%d enabled=%v",
-		periodType, period, offset, limit, len(entries), enabled)
-
-	writeJSON(ctx, 200, map[string]any{
-		"entries":     entries,
-		"period":      period,
-		"period_type": periodType,
-		"limit":       limit,
-		"offset":      offset,
-		"count":       len(entries),
-		"enabled":     enabled,
+	raw, merr := json.Marshal(struct {
+		Entries    []game.LBEntry `json:"entries"`
+		Period     string         `json:"period"`
+		PeriodType string         `json:"period_type"`
+		Limit      int            `json:"limit"`
+		Offset     int            `json:"offset"`
+		Count      int            `json:"count"`
+		Enabled    bool           `json:"enabled"`
+	}{
+		Entries:    entries,
+		Period:     period,
+		PeriodType: periodType,
+		Limit:      limit,
+		Offset:     offset,
+		Count:      len(entries),
+		Enabled:    enabled,
 	})
+	if merr != nil {
+		writeErr(ctx, 500, "marshal_error")
+		return
+	}
+
+	if usePublicCache {
+		s.lbRespCacheMu.Lock()
+		if s.lbRespCache == nil || len(s.lbRespCache) >= 32 {
+			s.lbRespCache = make(map[lbRespKey]lbRespCacheEntry)
+		}
+		s.lbRespCache[cacheKey] = lbRespCacheEntry{
+			version:  lbVer,
+			raw:      raw,
+			cachedAt: time.Now(),
+		}
+		s.lbRespCacheMu.Unlock()
+	}
+
+	ctx.SetContentType("application/json")
+	ctx.SetStatusCode(200)
+	ctx.Response.SetBodyRaw(raw)
 }
 
 // GET /bj/stats/periods

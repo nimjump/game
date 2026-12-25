@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	badger "github.com/dgraph-io/badger/v4"
@@ -51,6 +52,7 @@ type Store struct {
 
 	lbCacheMu sync.RWMutex
 	lbCache   map[string]lbCacheEntry
+	lbVersion atomic.Uint64
 
 	authCacheMu sync.RWMutex
 	authCache   map[string]authCacheEntry
@@ -105,6 +107,7 @@ func (s *Store) InvalidateAllCaches() {
 	s.lbCacheMu.Lock()
 	s.lbCache = make(map[string]lbCacheEntry)
 	s.lbCacheMu.Unlock()
+	s.lbVersion.Add(1)
 
 	s.authCacheMu.Lock()
 	s.authCache = make(map[string]authCacheEntry)
@@ -539,6 +542,56 @@ func (s *Store) listSummariesUnsorted(onlyFlagged bool) []SessionSummary {
 					return nil
 				}
 				if onlyFlagged && !sum.Flagged {
+					return nil
+				}
+				out = append(out, sum)
+				return nil
+			})
+		}
+		return nil
+	})
+	return out
+}
+
+// LeaderboardVersion returns a monotonically increasing version bumped on
+// every score, nickname, config, or reset change that can affect cached
+// leaderboard / prize / status JSON responses.
+func (s *Store) LeaderboardVersion() uint64 {
+	return s.lbVersion.Load()
+}
+
+// BumpLeaderboardVersion invalidates downstream pre-marshaled HTTP response caches.
+func (s *Store) BumpLeaderboardVersion() {
+	s.lbVersion.Add(1)
+}
+
+// ListPlayerSummaries scans lightweight session summaries for a single player,
+// pre-filtering raw bytes before json.Unmarshal so unrelated sessions incur
+// zero JSON decoding or sorting overhead.
+func (s *Store) ListPlayerSummaries(playerID string) []SessionSummary {
+	out := []SessionSummary{}
+	if playerID == "" {
+		return out
+	}
+	needle := []byte(playerID)
+	_ = s.db.View(func(txn *badger.Txn) error {
+		pfx := []byte("s:")
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = pfx
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		var sum SessionSummary
+		for it.Seek(pfx); it.ValidForPrefix(pfx); it.Next() {
+			_ = it.Item().Value(func(v []byte) error {
+				if !bytes.Contains(v, needle) {
+					return nil
+				}
+				sum = SessionSummary{}
+				if err := json.Unmarshal(v, &sum); err != nil {
+					return nil
+				}
+				if sum.PlayerID != playerID {
 					return nil
 				}
 				out = append(out, sum)
