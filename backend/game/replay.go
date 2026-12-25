@@ -436,9 +436,11 @@ var globalMonitor = &HealthMonitor{}
 func StartReplayMonitor() {
 	go func() {
 		time.Sleep(5 * time.Second)
-		for {
+		globalMonitor.check()
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
 			globalMonitor.check()
-			time.Sleep(2 * time.Minute)
 		}
 	}()
 }
@@ -627,13 +629,16 @@ func SimulateReplay(replayLogB64 string, seed int64, charIdx int, gyroActive boo
 	}
 	go func() { done <- cmd.Wait() }()
 
+	simTimer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
+	defer simTimer.Stop()
+
 	var waitErr error
 	select {
 	case waitErr = <-done:
 		if waitErr != nil {
 			log.Printf("[REPLAY_SIM] godot exit: %v", waitErr)
 		}
-	case <-time.After(time.Duration(timeoutSec) * time.Second):
+	case <-simTimer.C:
 		_ = cmd.Process.Kill()
 		log.Printf("[REPLAY_SIM] TIMEOUT log_file=%s stdout=%q stderr=%q",
 			logFile, stdoutBuf.String(), stderrBuf.String())

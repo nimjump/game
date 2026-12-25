@@ -345,6 +345,9 @@ func SimulateReplayFast(replayLogB64 string, seed int64, charIdx int, gyroActive
 
 	pool.jobCh <- poolJob
 
+	timeoutTimer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
+	defer timeoutTimer.Stop()
+
 	select {
 	case res := <-resultCh:
 		waited := time.Since(submittedAt)
@@ -354,7 +357,7 @@ func SimulateReplayFast(replayLogB64 string, seed int64, charIdx int, gyroActive
 			log.Printf("[REPLAY_JOB] %s OK after %.1fs score=%d", jobID, waited.Seconds(), res.result.ServerScore)
 		}
 		return res.result, res.err
-	case <-time.After(time.Duration(timeoutSec) * time.Second):
+	case <-timeoutTimer.C:
 		// FIX: caller pes ediyor — cancelled flag'i set et ki processJobs/runJob
 		// bu işi hâlâ kuyrukta veya çalışıyorsa erkenden terk edebilsin.
 		cancelled.Store(true)
@@ -627,13 +630,16 @@ func (p *workerPool) startProcess(w *godotWorker) error {
 		readyCh <- false
 	}()
 
+	readyTimer := time.NewTimer(30 * time.Second)
+	defer readyTimer.Stop()
+
 	select {
 	case ok := <-readyCh:
 		if !ok {
 			cmd.Process.Kill()
 			return fmt.Errorf("worker did not send READY")
 		}
-	case <-time.After(30 * time.Second):
+	case <-readyTimer.C:
 		cmd.Process.Kill()
 		return fmt.Errorf("worker READY timeout")
 	}
@@ -887,7 +893,15 @@ func (p *workerPool) runJob(w *godotWorker, jobMsg workerPoolJob, jobNum int) (*
 		deadline = time.Now().Add(5 * time.Second)
 	}
 
+	w.mu.Lock()
+	doneCh := w.doneCh
+	w.mu.Unlock()
+
 	pollCount := 0
+	pollDelay := 100 * time.Millisecond
+	pollTimer := time.NewTimer(pollDelay)
+	defer pollTimer.Stop()
+
 	for time.Now().Before(deadline) {
 		pollCount++
 
@@ -919,7 +933,25 @@ func (p *workerPool) runJob(w *godotWorker, jobMsg workerPoolJob, jobNum int) (*
 			archiveFailedReplay(p.jobDir, job, jobMsg.jobID, "worker_died", reason, time.Since(jobMsg.submittedAt), time.Since(jobMsg.submittedAt))
 			return nil, fmt.Errorf("worker#%d died during job#%d (polled %dx)", w.id, jobNum, pollCount)
 		}
-		time.Sleep(100 * time.Millisecond)
+
+		if pollCount == 10 {
+			pollDelay = 200 * time.Millisecond
+		} else if pollCount == 30 {
+			pollDelay = 400 * time.Millisecond
+		}
+		if !pollTimer.Stop() {
+			select {
+			case <-pollTimer.C:
+			default:
+			}
+		}
+		pollTimer.Reset(pollDelay)
+
+		select {
+		case <-doneCh:
+			// Worker exited mid-job; loop once more to check if result was written right before exit
+		case <-pollTimer.C:
+		}
 	}
 
 	reason := fmt.Sprintf("result timeout (polled %dx, deadline=%s)", pollCount, deadline.Format(time.RFC3339))
@@ -947,9 +979,11 @@ func (p *workerPool) killWorker(w *godotWorker) {
 	quitFile := filepath.Join(p.jobDir, fmt.Sprintf("wrk_job_%d_quit.json", wid))
 	_ = os.WriteFile(quitFile, []byte("QUIT"), 0644)
 	if doneCh != nil {
+		killTimer := time.NewTimer(2 * time.Second)
 		select {
 		case <-doneCh:
-		case <-time.After(2 * time.Second):
+			killTimer.Stop()
+		case <-killTimer.C:
 		}
 	} else {
 		time.Sleep(2 * time.Second)

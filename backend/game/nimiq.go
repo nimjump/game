@@ -33,11 +33,15 @@ const (
 
 	MaxRetryAttempts = 10 // informational only — not enforced; rewards retry forever (see attemptSend)
 
-	// RetryInterval — how often the background loop WAKES UP to scan for due
-	// rewards (cheap: just a DB list, no RPC calls unless something is
-	// actually due). This is intentionally short so a reward that just became
-	// eligible again doesn't sit around long.
-	RetryInterval = 15 * time.Second
+	// RetryInterval — how often the background loop checks for due rewards
+	// when at least one pending/failed reward exists. Still 3x shorter than
+	// RewardRetryCooldown (3m) so newly eligible rewards aren't delayed.
+	RetryInterval = 60 * time.Second
+
+	// IdleRetryInterval — calm fallback sweep interval when the pending/failed
+	// reward queue is empty. Any failed send or new wallet registration wakes
+	// the retry loop immediately via rewardRetryWakeCh.
+	IdleRetryInterval = 5 * time.Minute
 
 	// RewardRetryCooldown — minimum time between two send ATTEMPTS for the
 	// SAME reward. This used to be wired to RetryInterval (15s) by mistake —
@@ -57,6 +61,17 @@ const (
 )
 
 var retryMu sync.Mutex
+
+// rewardRetryWakeCh wakes StartRetryLoop early when a reward fails or a wallet
+// is registered, so the idle loop can sleep calmly without tight polling.
+var rewardRetryWakeCh = make(chan struct{}, 1)
+
+func wakeRewardRetryLoop() {
+	select {
+	case rewardRetryWakeCh <- struct{}{}:
+	default:
+	}
+}
 
 // sendingRewards tracks reward IDs that currently have an attemptSend() call
 // in flight. Without this, the same reward could be dispatched twice at once
@@ -283,9 +298,13 @@ func (s *Store) RegisterPlayerWallet(playerID, nimiqAddress, authSource string) 
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(txn *badger.Txn) error {
+	err = s.db.Update(func(txn *badger.Txn) error {
 		return txn.Set([]byte(keyPlayerWalletPrefix+playerID), data)
 	})
+	if err == nil {
+		wakeRewardRetryLoop()
+	}
+	return err
 }
 
 func (s *Store) GetPlayerWallet(playerID string) (*models.PlayerWallet, error) {
@@ -493,12 +512,11 @@ func (s *Store) ListRewardsByPlayer(playerID string, limit int) ([]models.Pendin
 const WebAuthRewardMultiplier = 0.5
 
 // QueueReward — saves reward to DB first, then attempts to send.
-// If sending fails, the record is not deleted — the retry loop continues.
-// Applies WebAuthRewardMultiplier for web-sourced players. Use this for every
-// real "prize" payout (leaderboard, quest, streak, VS win/split/forfeit,
-// in-game coin earn). For payouts that are NOT really a prize — a VS room
-// refund (returning the player's own entry fee) or the cosmetic join-ping
-// notification — use QueueRewardRaw instead, which skips the multiplier.
+// Enforces the global daily earn cap (DailyCapNIM) and WebAuthRewardMultiplier
+// for EVERY prize payout (in-game coins, boss kills, quests, streaks,
+// leaderboards). When the player's daily cap is full, returns (nil, nil).
+// For non-prize payouts (VS room refunds, cosmetic join-pings), use
+// QueueRewardRaw instead, which skips both the multiplier and the daily cap.
 func (s *Store) QueueReward(playerID string, amountNIM float64, reason string) (*models.PendingReward, error) {
 	reward, _, err := s.QueueRewardCappedWithReason(playerID, amountNIM, reason)
 	return reward, err
@@ -756,9 +774,12 @@ func (s *Store) attemptSend(reward *models.PendingReward) {
 	}
 	defer sendingRewards.Delete(reward.ID)
 
-	// BUG FIX (live double-pay race): re-check persisted status from BadgerDB
-	// before broadcasting so a second queued copy from StartRetryLoop never
-	// broadcasts a duplicate on-chain transaction.
+	// BUG FIX (live double-pay race): QueueReward + the 15s StartRetryLoop can
+	// both enqueue copies of the same pending reward into the serialized worker
+	// channel before copy #1 finishes. Once copy #1 sends and marks Status=sent
+	// in BadgerDB (and releases sendingRewards), copy #2 would otherwise pop
+	// next with a stale in-memory Status=pending and broadcast a SECOND real
+	// on-chain transaction. Always re-check the persisted status before sending.
 	if fresh, ferr := s.GetReward(reward.ID); ferr == nil {
 		if fresh == nil {
 			log.Printf("[REWARD] id=%s was deleted before dispatch — skipping", reward.ID)
@@ -818,6 +839,7 @@ func (s *Store) attemptSend(reward *models.PendingReward) {
 		// investigate from there.
 		reward.Status = models.RewardPending
 		log.Printf("[REWARD] attempt=%d FAILED id=%s err=%v — will retry", reward.Attempts, reward.ID, err)
+		wakeRewardRetryLoop()
 	} else {
 		reward.TxHash = txHash
 		reward.Status = models.RewardSent
@@ -832,6 +854,42 @@ func (s *Store) attemptSend(reward *models.PendingReward) {
 	_ = s.saveReward(reward)
 }
 
+// listRetryableRewards scans reward:* once and skips already-sent/skipped
+// records using a fast raw-byte pre-check before json.Unmarshal.
+func (s *Store) listRetryableRewards() (pending []models.PendingReward, failed []models.PendingReward, err error) {
+	prefix := []byte(keyPendingRewardPfx)
+	sentMarker := []byte(`"status":"sent"`)
+	skippedMarker := []byte(`"status":"skipped"`)
+	err = s.db.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = prefix
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			_ = it.Item().Value(func(v []byte) error {
+				if bytes.Contains(v, sentMarker) || bytes.Contains(v, skippedMarker) {
+					return nil
+				}
+				var r models.PendingReward
+				if e := json.Unmarshal(v, &r); e != nil {
+					return nil
+				}
+				switch r.Status {
+				case models.RewardPending:
+					pending = append(pending, r)
+				case models.RewardFailed:
+					r.Status = models.RewardPending
+					failed = append(failed, r)
+				}
+				return nil
+			})
+		}
+		return nil
+	})
+	return pending, failed, err
+}
+
 // RetryPendingRewards — retry all pending rewards (called from cron or on startup)
 func (s *Store) RetryPendingRewards() {
 	s.retryPendingRewards(false)
@@ -840,51 +898,33 @@ func (s *Store) RetryPendingRewards() {
 // ForceRetryPendingRewards — retry all pending rewards immediately, ignoring cooldown (called from admin)
 func (s *Store) ForceRetryPendingRewards() {
 	s.retryPendingRewards(true)
+	wakeRewardRetryLoop()
 }
 
-func (s *Store) retryPendingRewards(force bool) {
+func (s *Store) retryPendingRewards(force bool) bool {
 	retryMu.Lock()
 	defer retryMu.Unlock()
 
-	// Clean up zero-amount records BEFORE anything is dispatched: these are
-	// the ones that used to sit in the queue forever, one pointless RPC call
-	// per retry tick each.
-	if n, perr := s.PurgeZeroAmountRewards(); perr != nil {
-		log.Printf("[RETRY] zero-amount purge error: %v", perr)
-	} else if n > 0 {
-		log.Printf("[RETRY] purged %d zero-amount reward(s)", n)
+	// Clean up zero-amount records on explicit force-retry (startup also runs
+	// this once; queueReward already rejects 0-luna rewards on write).
+	if force {
+		if n, perr := s.PurgeZeroAmountRewards(); perr != nil {
+			log.Printf("[RETRY] zero-amount purge error: %v", perr)
+		} else if n > 0 {
+			log.Printf("[RETRY] purged %d zero-amount reward(s)", n)
+		}
 	}
 
-	pending, err1 := s.ListRewards("pending")
+	pending, failed, err1 := s.listRetryableRewards()
 	if err1 != nil {
 		log.Printf("[RETRY] list error: %v", err1)
-		return
+		return false
 	}
-	rewards := pending
-	failedCount := 0
-
-	// Every reward retries forever (no cutoff — see attemptSend), so any
-	// legacy/manually-set "failed" reward should keep getting picked back up
-	// here regardless of force, same as before.
-	//
-	// BUG FIX: this used to reset the "failed" copies back to pending in a
-	// separate `failed` slice, then append that same (already-copied) slice
-	// into `rewards` — but `append(pending, failed...)` had already copied
-	// the ORIGINAL (still-"failed") values into `rewards` at that point, so
-	// mutating `failed[i]` afterwards never actually reached the struct that
-	// got passed to attemptSend. Reset happens on `failed` BEFORE appending
-	// now, so the reset actually lands on what gets retried.
-	failed, err2 := s.ListRewards("failed")
-	if err2 == nil {
-		failedCount = len(failed)
-		for i := range failed {
-			failed[i].Status = models.RewardPending
-		}
-		rewards = append(rewards, failed...)
-	}
+	failedCount := len(failed)
+	rewards := append(pending, failed...)
 
 	if len(rewards) == 0 {
-		return
+		return false
 	}
 	log.Printf("[RETRY] retrying %d rewards (%d pending, %d previously-failed) force=%v", len(rewards), len(pending), failedCount, force)
 	for i := range rewards {
@@ -892,10 +932,7 @@ func (s *Store) retryPendingRewards(force bool) {
 		// Skip if less than RewardRetryCooldown since last attempt (unless
 		// forced), with simple exponential backoff on repeated failures:
 		// attempt 1→2 waits the base cooldown, each further failed attempt
-		// doubles the wait, capped at RewardRetryMaxCooldown. This is what
-		// actually keeps us from hammering the RPC node every 15s — the
-		// retry loop itself still ticks every 15s (RetryInterval), it just
-		// won't have anything due to send most of the time now.
+		// doubles the wait, capped at RewardRetryMaxCooldown.
 		cooldown := RewardRetryCooldown
 		if r.Attempts > 1 {
 			shift := min(r.Attempts-1, 6) // cap the shift so it can't overflow/misbehave
@@ -928,15 +965,15 @@ func (s *Store) retryPendingRewards(force bool) {
 		rr := r
 		s.enqueueRewardSend(rr)
 	}
+	return true
 }
 
-// StartRetryLoop — called on application startup, retries every 15 seconds
+// StartRetryLoop — called on application startup; sleeps calmly when idle and
+// wakes immediately when a reward fails or needs retry.
 func (s *Store) StartRetryLoop() {
 	go func() {
 		// Purge legacy zero-amount rewards immediately on boot, so an
-		// existing database stops retrying them within seconds of upgrading
-		// (the periodic pass below would catch them too — this just makes it
-		// happen before the first retry tick).
+		// existing database stops retrying them within seconds of upgrading.
 		if n, err := s.PurgeZeroAmountRewards(); err != nil {
 			log.Printf("[REWARD] startup purge error: %v", err)
 		} else if n > 0 {
@@ -944,9 +981,25 @@ func (s *Store) StartRetryLoop() {
 		}
 		// Wait 5 seconds on startup (let DB fully open)
 		time.Sleep(5 * time.Second)
+		timer := time.NewTimer(IdleRetryInterval)
+		defer timer.Stop()
 		for {
-			s.RetryPendingRewards()
-			time.Sleep(RetryInterval)
+			hasPending := s.retryPendingRewards(false)
+			wait := IdleRetryInterval
+			if hasPending {
+				wait = RetryInterval
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(wait)
+			select {
+			case <-timer.C:
+			case <-rewardRetryWakeCh:
+			}
 		}
 	}()
 }

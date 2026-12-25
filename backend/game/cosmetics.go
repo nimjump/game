@@ -690,10 +690,12 @@ func (s *Store) ReconcileCosmeticPayments() {
 
 func (s *Store) StartCosmeticsReconciler() {
 	go func() {
-		time.Sleep(20 * time.Second)
-		for {
+		time.Sleep(2 * time.Minute)
+		SafeCall("ReconcileCosmeticPayments", s.ReconcileCosmeticPayments)
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
 			SafeCall("ReconcileCosmeticPayments", s.ReconcileCosmeticPayments)
-			time.Sleep(90 * time.Second)
 		}
 	}()
 }

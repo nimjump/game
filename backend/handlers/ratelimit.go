@@ -12,6 +12,7 @@ package handlers
 import (
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/valyala/fasthttp"
@@ -78,7 +79,8 @@ type rlShard struct {
 
 // RateLimiter — 64-shard per-IP token bucket manager built for 10k+ concurrent requests
 type RateLimiter struct {
-	shards [rlShardCount]rlShard
+	shards        [rlShardCount]rlShard
+	activeBuckets atomic.Int64
 }
 
 func NewRateLimiter() *RateLimiter {
@@ -124,6 +126,7 @@ func (rl *RateLimiter) getBucket(key rlKey, rate float64, burst float64) *bucket
 			existing.mu.Unlock()
 			if stale {
 				delete(sh.buckets, k)
+				rl.activeBuckets.Add(-1)
 			}
 		}
 	}
@@ -134,6 +137,7 @@ func (rl *RateLimiter) getBucket(key rlKey, rate float64, burst float64) *bucket
 		lastSeen:  time.Now(),
 	}
 	sh.buckets[key] = b
+	rl.activeBuckets.Add(1)
 	return b
 }
 
@@ -159,9 +163,18 @@ func (rl *RateLimiter) cleanup() {
 	ticker := time.NewTicker(cleanupTTL)
 	defer ticker.Stop()
 	for range ticker.C {
+		if rl.activeBuckets.Load() <= 0 {
+			continue
+		}
 		cutoff := time.Now().Add(-cleanupTTL)
 		for i := range rl.shards {
 			sh := &rl.shards[i]
+			sh.mu.RLock()
+			empty := len(sh.buckets) == 0
+			sh.mu.RUnlock()
+			if empty {
+				continue
+			}
 			sh.mu.Lock()
 			for k, b := range sh.buckets {
 				b.mu.Lock()
@@ -169,6 +182,7 @@ func (rl *RateLimiter) cleanup() {
 				b.mu.Unlock()
 				if old {
 					delete(sh.buckets, k)
+					rl.activeBuckets.Add(-1)
 				}
 			}
 			sh.mu.Unlock()
