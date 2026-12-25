@@ -64,12 +64,19 @@ func _ready() -> void:
 func setup(itype: ItemType, anim_frames: Array) -> void:
 	item_type = itype
 
+	# DETERMINISM FIX: Apply STAR (1.45) and CHEST (2.05) hitbox radii BEFORE
+	# the headless early-return so visual and headless collision shapes match.
+	if itype == ItemType.STAR:
+		for child in get_children():
+			if child is CollisionShape2D and child.shape is CircleShape2D:
+				child.shape.radius = int(_vw * 0.027 * 1.45)
+	elif itype == ItemType.CHEST:
+		for child in get_children():
+			if child is CollisionShape2D and child.shape is CircleShape2D:
+				child.shape.radius = int(_vw * 0.027 * 2.05)
+
 	# Skip all visual setup in headless mode
 	if _is_headless:
-		if itype == ItemType.CHEST:
-			for child in get_children():
-				if child is CollisionShape2D and child.shape is CircleShape2D:
-					child.shape.radius = int(_vw * 0.027 * 1.65)
 		return
 
 	if itype == ItemType.NIMIQ:
@@ -120,14 +127,8 @@ func setup(itype: ItemType, anim_frames: Array) -> void:
 		_anim.scale *= 1.28
 	elif itype == ItemType.STAR:
 		_anim.scale *= 1.48
-		for child in get_children():
-			if child is CollisionShape2D and child.shape is CircleShape2D:
-				child.shape.radius = int(_vw * 0.027 * 1.45)
 	elif itype == ItemType.CHEST:
 		_anim.scale *= 2.15
-		for child in get_children():
-			if child is CollisionShape2D and child.shape is CircleShape2D:
-				child.shape.radius = int(_vw * 0.027 * 2.05)
 	_anim.position.y = 0.0
 	_vis_node = _anim
 	_base_scale_x = _anim.scale.x

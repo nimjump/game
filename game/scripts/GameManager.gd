@@ -784,17 +784,26 @@ func _run_one_tick() -> void:
 	# Tick platforms FIRST so moving platforms update prev_pos/delta_pos before player & enemies resolve!
 	for i in range(_platforms.size() - 1, -1, -1):
 		var plat := _platforms[i]
-		if not is_instance_valid(plat): continue
+		if not is_instance_valid(plat) or plat.is_queued_for_deletion(): continue
 		if plat.simulate_tick():   # true = break finished, remove
+			for _ie in _interactables:
+				if not _ie["used"]:
+					var _ia = _ie["area"]
+					if is_instance_valid(_ia) and _ia.get_parent() == plat:
+						_ie["used"] = true
 			_discard_node(plat)
 			_platforms.remove_at(i)
 	var ci_pos_before : Vector2 = player.global_position if player_ready else Vector2.ZERO
 	if player_ready:
 		player.simulate_tick()
+		if _game_over:
+			return
 		# Enemies ticked right after player — ground enemies ride moving platform delta_pos cleanly
 		for e in _enemies:
-			if is_instance_valid(e):
+			if is_instance_valid(e) and not e.is_queued_for_deletion():
 				e.simulate_tick()
+				if _game_over:
+					return
 		# Sync moving-platform-attached items & cards, plus deterministic Magnet coin/carrot pull
 		var magnet_on : bool = player._magnet_active
 		var magnet_r  : float = VW * 0.44
@@ -1131,6 +1140,7 @@ func _simulate_gm_tick() -> void:
 							xoverlap_plat_y = _dbg_plat2.global_position.y
 					print("[FALL_OFF] tick=%d score=%d cam_y=%.1f player=(%.1f,%.1f) vel_y=%.1f nearest=(%.1f,%.1f) dist=%.1f xoverlap_y=%.1f xoverlap_dist=%.1f" % [_replay_tick, score, _sim_cam_y, player.position.x, player.position.y, player.velocity.y, nearest_plat_x, nearest_plat_y, nearest_plat_dist, xoverlap_plat_y, xoverlap_plat_dist])
 				player.die()
+				return
 
 	# Powerup HUD: 60 tick'ten 2'de bir güncelle = 30 FPS (pürüzsüz geri sayım)
 	_powerup_hud_tick += 1
@@ -1175,21 +1185,26 @@ func _manage_platforms() -> void:
 			_platforms.remove_at(i)
 			continue
 		if plat.position.y > kill_line:
+			for _ie in _interactables:
+				if not _ie["used"]:
+					var _ia = _ie["area"]
+					if is_instance_valid(_ia) and _ia.get_parent() == plat:
+						_ie["used"] = true
 			_discard_node(plat)
 			_platforms.remove_at(i)
 
 	# MP-02: Direct field access for _setup_done and can_fly — avoids .get() string lookup per enemy per tick.
 	for i in range(_enemies.size() - 1, -1, -1):
 		var e := _enemies[i]
-		if not is_instance_valid(e):
+		if not is_instance_valid(e) or e.is_queued_for_deletion():
 			_enemies.remove_at(i)
 			continue
 		if e.global_position.y > kill_line:
 			_discard_node(e)
 			_enemies.remove_at(i)
 			continue
-		# Orphan check: ground enemy whose platform scrolled off
-		if e._setup_done and not e.can_fly and not is_instance_valid(e._platform):
+		# Orphan check: ground enemy whose platform scrolled off or was queued for deletion
+		if e._setup_done and not e.can_fly and (not is_instance_valid(e._platform) or e._platform.is_queued_for_deletion()):
 			_discard_node(e)
 			_enemies.remove_at(i)
 
@@ -1944,7 +1959,7 @@ func _check_interactables() -> void:
 		var entry : Dictionary = _interactables[i]
 		if entry["used"]: continue
 		var area_raw = entry["area"]
-		if not is_instance_valid(area_raw): continue
+		if not is_instance_valid(area_raw) or area_raw.is_queued_for_deletion(): continue
 		var area : Area2D = area_raw as Area2D
 		if area == null: continue
 
@@ -1958,9 +1973,13 @@ func _check_interactables() -> void:
 		if entry_data is Dictionary and entry_data.has("traj"):
 			var traj : Dictionary = entry_data["traj"]
 			if not traj.get("landed", false):
-				traj["vel"] = (traj["vel"] as Vector2) + (traj["accel"] as Vector2) * float(traj["dt"])
-				traj["pos"] = (traj["pos"] as Vector2) + (traj["vel"] as Vector2) * float(traj["dt"])
-				area.global_position = traj["pos"]
+				var nv : Vector2 = (traj["vel"] as Vector2) + (traj["accel"] as Vector2) * float(traj["dt"])
+				nv = Vector2(snappedf(nv.x, 0.01), snappedf(nv.y, 0.01))
+				var np : Vector2 = (traj["pos"] as Vector2) + nv * float(traj["dt"])
+				np = Vector2(snappedf(np.x, 0.01), snappedf(np.y, 0.01))
+				traj["vel"] = nv
+				traj["pos"] = np
+				area.global_position = np
 				var land_y : float = float(traj.get("land_y", INF))
 				if (traj["pos"] as Vector2).y > land_y and (traj["vel"] as Vector2).y > 0.0:
 					traj["landed"]     = true
@@ -2718,6 +2737,7 @@ func _perform_revive_state() -> void:
 		var target_y := snappedf(minf(player.position.y, _sim_cam_y + VH * 0.25), 0.01)
 		if player.position.y > _sim_cam_y + VH * 0.45:
 			player.position = Vector2(target_x, target_y)
+			_ci_prev_pos_valid = false  # TUNNEL FIX: do not sweep interactables across revive teleport
 			_spawn_platform(Vector2(target_x, snappedf(target_y + VH * 0.055, 0.01)), false, true)
 		if player.has_method("revive_with_shield"):
 			player.call("revive_with_shield", 4.0)
@@ -3360,10 +3380,11 @@ func start_replay() -> void:
 	if is_instance_valid(_boss_manager):
 		_boss_manager.reset_for_new_run(_replay_seed)
 	if is_instance_valid(player) and player.get("_rng") != null:
-		player.get("_rng").seed = _replay_player_seed
+		var eff_ps_1 : int = _replay_player_seed if _replay_player_seed != 0 else (_replay_seed ^ 0xDEADBEEF)
+		player.get("_rng").seed = eff_ps_1
 		# _visual_rng: replay'de görsel partiküller de aynı olsun
 		if player.get("_visual_rng") != null:
-			player.get("_visual_rng").seed = _replay_player_seed ^ 0xF00DCAFE
+			player.get("_visual_rng").seed = eff_ps_1 ^ 0xF00DCAFE
 
 	_replay_mode      = ReplayMode.PLAYING
 	_replay_tick      = 0
@@ -3447,10 +3468,11 @@ func seek_to_tick(target_tick: int) -> void:
 	if is_instance_valid(_boss_manager):
 		_boss_manager.reset_for_new_run(_replay_seed)
 	if is_instance_valid(player) and player.get("_rng") != null:
-		player.get("_rng").seed = _replay_player_seed
+		var eff_ps_2 : int = _replay_player_seed if _replay_player_seed != 0 else (_replay_seed ^ 0xDEADBEEF)
+		player.get("_rng").seed = eff_ps_2
 		# _visual_rng: seek replay'de de görsel tutarlı olsun
 		if player.get("_visual_rng") != null:
-			player.get("_visual_rng").seed = _replay_player_seed ^ 0xF00DCAFE
+			player.get("_visual_rng").seed = eff_ps_2 ^ 0xF00DCAFE
 
 	_replay_mode      = ReplayMode.PLAYING
 	_replay_tick      = 0
@@ -3559,8 +3581,10 @@ func prep_worker_job() -> void:
 	highest_y               = 0
 	score                   = 0
 	_game_over              = false  # allow _init_game_from_seed to run on next job
+	_gameplay_paused        = false
 	_revived_this_run       = false
 	_deferred_submit_pending = false
+	_ckpt_log.clear()
 	game_seed               = 0
 	session_id              = ""
 	_sim_cam_y              = VH * 0.72
@@ -3606,6 +3630,10 @@ func prep_worker_job() -> void:
 
 	# ── Player ──────────────────────────────────────────────────────
 	if is_instance_valid(player):
+		if player.has_method("reset_transient_state"):
+			player.call("reset_transient_state")
+		if player.has_method("set_gyro_control_active"):
+			player.call("set_gyro_control_active", false)
 		player.set("is_dead",          false)
 		player.set("_initialized",     false)
 		player.set("has_shield",       false)
@@ -3738,12 +3766,21 @@ func stop_replay() -> void:
 			# Viewer replay exit — start RECORDING, seed/platforms ready
 			_replay_log        = PackedByteArray()
 			_replay_seed       = 0
+			_replay_player_seed = _pre_replay_player_seed
 			_replay_tick       = 0
 			_replay_tick_count = 0
 			_replay_speed_acc  = 0.0
 			_rle_run_pos       = 0
 			_rle_run_rem       = 0
 			_rle_run_val       = 0
+			_rle_pending_fire  = false
+			_last_tick_fire    = false
+			_game_over         = false
+			_gameplay_paused   = false
+			_revived_this_run  = false
+			_deferred_submit_pending = false
+			_last_tick_ms      = 0
+			_after_delta_marker = false
 			_replay_mode       = ReplayMode.RECORDING
 			print("[REPLAY] Recording started (viewer exit restore)")
 		if is_instance_valid(player) and player.has_method("reset_to_idle"):

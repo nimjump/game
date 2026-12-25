@@ -2361,6 +2361,9 @@ func _worm_destroy_dirt(dirt: Node, hit: bool) -> void:
 
 
 func _worm_split_and_die(_stomper: Node) -> void:
+	if _removed: return
+	_removed = true
+	_on_removed()
 	set_deferred("monitoring", false)
 	set_deferred("monitorable", false)
 	_setup_done = false

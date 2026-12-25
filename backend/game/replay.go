@@ -723,6 +723,9 @@ func parseQuestResult(stdout string, result *GodotReplayResult) {
 			return
 		}
 		result.ServerScore         = qr.Score
+		if qr.Ticks > 0 {
+			result.Ticks = qr.Ticks
+		}
 		result.QuestKills          = qr.Kills
 		result.QuestFlyingKills    = qr.FlyingKills
 		result.QuestMosquitoKills  = qr.MosquitoKills
@@ -990,6 +993,9 @@ func ckptFieldDiff(a, b checkpointEntry) string {
 // ParseFlagReason — compares client and server score; flags if outside tolerance.
 // tolerance: 0.05 = 5% (accounts for rounding vs physics differences)
 func ParseFlagReason(clientScore, serverScore int, tolerance float64) (flagged bool, reason string) {
+	if serverScore == 0 && clientScore == 0 {
+		return false, ""
+	}
 	if serverScore <= 0 {
 		return true, fmt.Sprintf("sim_zero:client=%d,server=%d", clientScore, serverScore)
 	}

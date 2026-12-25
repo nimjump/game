@@ -714,7 +714,23 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 		PlayerSeed:     parsedPlayerSeed,
 		CoinsCollected: initialCoins,
 	}
+	replayStatus := game.ReplayBinaryStatus()
+	hasReplayBinary, _ := replayStatus["healthy"].(bool)
+
+	slotClaimed := false
+	if hasReplayBinary && !flagged {
+		if !tryClaimReplaySlot(authedPlayer) {
+			log.Printf("[SUBMIT] rejected — too many in-flight replay verifications player=%s", authedPlayer[:min8(authedPlayer)])
+			writeErr(ctx, 429, "too_many_pending_replays")
+			return
+		}
+		slotClaimed = true
+	}
+
 	if saveErr := s.Store.Save(sess); saveErr != nil {
+		if slotClaimed {
+			releaseReplaySlot(authedPlayer)
+		}
 		log.Printf("[SUBMIT] DB save error session=%s err=%v", sid8, saveErr)
 		writeErr(ctx, 500, "save_error")
 		return
@@ -724,17 +740,9 @@ func (s *Server) handleSubmit(ctx *fasthttp.RequestCtx) {
 		sid8, req.Score, flagged, authedPlayer[:min8(authedPlayer)])
 	// ─────────────────────────────────────────────────────────────────────────
 
-	replayStatus := game.ReplayBinaryStatus()
-	hasReplayBinary, _ := replayStatus["healthy"].(bool)
-
 	if hasReplayBinary {
 		// Headless Godot replay verifier is installed — run full async simulation
 		if !flagged {
-			if !tryClaimReplaySlot(authedPlayer) {
-				log.Printf("[SUBMIT] rejected — too many in-flight replay verifications player=%s", authedPlayer[:min8(authedPlayer)])
-				writeErr(ctx, 429, "too_many_pending_replays")
-				return
-			}
 			clientIP := realClientIP(ctx)
 			go func(sessionID, playerID string, clientScore int, log64 string, seed int64, charIdx int, gyroActive bool, playerSeed int64, ticks int, clientCkpt json.RawMessage, clientIP string) {
 				defer releaseReplaySlot(playerID)

@@ -104,6 +104,7 @@ var _overlap_triggered := false
 
 # ── Animasyon guard ────────────────────────────────────────────────────────────────────────────
 var _patrol_controls_flip := false
+var _facing_right         : bool = false
 
 # ── Tick-based general movement engine ────────────────────────────────────────────────────────────────────
 var _move_segments : Array = []
@@ -338,14 +339,18 @@ func _tick_patrol(delta: float) -> void:
 	var mid_x  := (_patrol_left_x + _patrol_right_x) * 0.5
 	var half   := (_patrol_right_x - _patrol_left_x) * 0.5
 	var new_x  := mid_x + GameConstants.lut_cos(phase) * half
+	var s := GameConstants.lut_sin(phase)
+	if s > 0.0001:
+		_patrol_controls_flip = true
+		_facing_right = false
+	elif s < -0.0001:
+		_patrol_controls_flip = true
+		_facing_right = true
 	if not _is_headless and is_instance_valid(_anim):
-		var s := GameConstants.lut_sin(phase)
 		var alien_types_set : bool = enemy_type >= 24 and enemy_type <= 27
 		if s > 0.0001:
-			_patrol_controls_flip = true
 			_anim.flip_h = true if alien_types_set else false
 		elif s < -0.0001:
-			_patrol_controls_flip = true
 			_anim.flip_h = false if alien_types_set else true
 	global_position.x = new_x
 
@@ -563,11 +568,10 @@ func _start_patrol_from(center_x: float, speed_mult: float = 1.0, resume: bool =
 		var cur_x := clampf(global_position.x, left_x, right_x)
 		var cos_val := clampf((cur_x - mid_x) / half, -1.0, 1.0)
 		var base_phase := GameConstants.lut_acos(cos_val)
-		var alien_types_set : bool = enemy_type >= 24 and enemy_type <= 27
 		var facing_right : bool = false
-		if resume and is_instance_valid(_anim):
-			facing_right = _anim.flip_h if not alien_types_set else not _anim.flip_h
-		elif not resume:
+		if resume:
+			facing_right = _facing_right
+		else:
 			facing_right = cur_x <= mid_x
 		var facing_left : bool = not facing_right
 		# Phase in [0, PI] moves left (cos decreases from +1 to -1)
@@ -609,7 +613,8 @@ func _anim_play(anim_name: String) -> void:
 
 func _anim_flip(dir_x: float) -> void:
 	if _patrol_controls_flip: return
-	if is_instance_valid(_anim): _anim.flip_h = dir_x > 0
+	_facing_right = dir_x > 0
+	if is_instance_valid(_anim): _anim.flip_h = _facing_right
 
 
 # ── Tween helper ────────────────────────────────────────────────────────────────────────────────────
@@ -636,12 +641,9 @@ func seek_reset() -> void:
 	_active_tweens.clear()
 	if _tween and _tween.is_valid():
 		_tween.kill()
-	# Cancel any in-flight _move_to chain — segments may have stale from_pos
-	_move_cancel()
-	# Force snap cache refresh so _snap_to_platform() recalculates correctly
-	_snap_dirty = true
-	# Re-snap immediately so the enemy is visually in the right place
-	_snap_to_platform()
+	# DETERMINISM FIX: do NOT call _move_cancel() or _snap_to_platform() here —
+	# seek_to_tick() already simulated every tick including in-flight _move_to
+	# callbacks and platform snapping; cancelling them drops pending state transitions.
 	# DETERMINISM FIX: do NOT call _start_patrol(..., true) here.
 	#
 	# GameManager.seek_to_tick() reaches this point by re-running

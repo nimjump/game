@@ -545,7 +545,7 @@ func setup(gm: Node2D, p_player: CharacterBody2D, p_camera: Camera2D, p_main: No
 	_visual = (DisplayServer.get_name() != "headless")
 	z_index = 40
 
-	if OS.has_feature("web"):
+	if OS.has_feature("web") and OS.is_debug_build():
 		var q_fast = JavaScriptBridge.eval("(new URLSearchParams(window.location.search)).get('boss_portal') || ''", true)
 		_url_fast_portal = (str(q_fast) == "1" or str(q_fast) == "true")
 		var q_bid = JavaScriptBridge.eval("(new URLSearchParams(window.location.search)).get('boss_id') || ''", true)
@@ -3214,9 +3214,13 @@ func _tick_victory_loot(delta: float, rdir: int) -> void:
 				n.visible = false
 			_apply_loot_pickup(str(li["kind"]), pos)
 
-	# Check whether all loot items have been collected
+	# Check whether all deterministic perk loot items have been collected.
+	# Cosmetic "coin" items use _fx_rng and server-configurable count, so
+	# excluding them prevents early-exit timing desyncs between client & server.
 	var all_collected := true
 	for li in _loot_items:
+		if str(li.get("kind", "")) == "coin":
+			continue
 		if not bool(li["collected"]):
 			all_collected = false
 			break

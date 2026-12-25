@@ -596,10 +596,13 @@ func (p *workerPool) startProcess(w *godotWorker) error {
 		return fmt.Errorf("cmd.Start: %w", err)
 	}
 
-	// process bitince yazma ucunu kapat → scanner EOF görür, doneCh kapanır
+	// process bitince alive=false yap, yazma ucunu kapat → scanner EOF görür, doneCh kapanır
 	doneCh := make(chan struct{})
 	go func() {
 		cmd.Wait()
+		w.mu.Lock()
+		w.alive = false
+		w.mu.Unlock()
 		pw.Close()
 		close(doneCh)
 	}()

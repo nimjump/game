@@ -990,6 +990,7 @@ func _web_fetch_and_start_replay(session_id: String) -> void:
 			return
 		var d : Dictionary = j.get_data()
 		var seed_val : int = int(str(d.get("seed", "0")))
+		var player_seed_val : int = int(str(d.get("player_seed", "0")))
 		var char_idx : int = int(d.get("char", 0))
 		var gyro_active : bool = bool(d.get("gyro_active", false))
 		var log_b64  : String = str(d.get("replay_log", ""))
@@ -1003,7 +1004,7 @@ func _web_fetch_and_start_replay(session_id: String) -> void:
 		var cos_v = d.get("cosmetics", {})
 		var cos_d : Dictionary = cos_v if cos_v is Dictionary else {}
 		print("[WEB_REPLAY] starting replay seed=%d char=%d bytes=%d" % [seed_val, char_idx, raw.size()])
-		await _start_replay(seed_val, raw, char_idx, "web", 0, "", "", gyro_active, cos_d)
+		await _start_replay(seed_val, raw, char_idx, "web", player_seed_val, "", "", gyro_active, cos_d)
 	)
 	http.request(ApiConfig.sign_url(url))
 
@@ -1056,11 +1057,13 @@ func _apply_server_profile(prof: Dictionary) -> void:
 	var uc = prof.get("unlocked_chars", [0])
 	if uc is Array and not uc.is_empty():
 		_unlocked_chars = uc
-	var sel_c := int(prof.get("selected_char", 0))
-	if _unlocked_chars.has(sel_c) or _unlocked_chars.has(float(sel_c)):
-		_char_index = clampi(sel_c, 0, CHAR_NAMES.size() - 1)
-	else:
-		_char_index = 0
+	var _in_active_run : bool = _started or (is_instance_valid(_gm) and int(_gm.get("_replay_mode")) == 2)
+	if not _in_active_run:
+		var sel_c := int(prof.get("selected_char", 0))
+		if _unlocked_chars.has(sel_c) or _unlocked_chars.has(float(sel_c)):
+			_char_index = clampi(sel_c, 0, CHAR_NAMES.size() - 1)
+		else:
+			_char_index = 0
 	var eq = prof.get("equipped", {})
 	if eq is Dictionary:
 		_equipped_cosmetics = eq
@@ -1068,7 +1071,7 @@ func _apply_server_profile(prof: Dictionary) -> void:
 	_nim_balance  = int(prof.get("nim_balance", _nim_balance))
 	if is_instance_valid(_customize_panel) and _customize_panel.has_method("apply_profile"):
 		_customize_panel.call("apply_profile", prof)
-	if is_instance_valid(_player):
+	if not _in_active_run and is_instance_valid(_player):
 		if _player.has_method("set_char"):
 			_player.call("set_char", _char_index)
 		if _player.has_method("set_cosmetics"):
