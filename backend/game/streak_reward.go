@@ -306,9 +306,7 @@ func (s *Store) ClaimStreakReward(playerID, ip string) (StreakClaimResult, error
 		}
 	}
 
-	if payoutStatus != "game_only" {
-		amountNIM = queuedNIM
-	}
+	if payoutStatus != "game_only" { amountNIM = queuedNIM }
 	log.Printf("[STREAK_CLAIM] player=%s ip=%s day=%d cycle=%d chests=%d nim=%d",
 		playerID[:min8s(playerID)], ip, day, rec.CycleDay, chests, cal.NIM)
 	return StreakClaimResult{

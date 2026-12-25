@@ -18,19 +18,19 @@ function fmt(ts?: number) {
 // ip_reward_guard.go's defaultMaxRewardAccountsPerIP) — used to prefill the
 // inputs when the admin config doesn't have an explicit value set yet, so
 // the form shows what's ACTUALLY in effect right now, not blank fields.
-const DEFAULT_BASE = 0.2;
-const DEFAULT_EXTRA = 0.5;
+const DEFAULT_BASE = 1.0;
+const DEFAULT_EXTRA = 1.0;
 const DEFAULT_MAX = 10.0;
 const DEFAULT_MAX_ACCOUNTS = 2;
 
 const DEFAULT_CALENDAR: StreakCalendarDay[] = [
-  { day: 1, chests: 1, nim: 10, label: "Day 1", mega: false },
-  { day: 2, chests: 1, nim: 15, label: "Day 2", mega: false },
-  { day: 3, chests: 1, nim: 25, label: "Day 3", mega: false },
-  { day: 4, chests: 2, nim: 30, label: "Day 4", mega: false },
-  { day: 5, chests: 2, nim: 45, label: "Day 5", mega: false },
-  { day: 6, chests: 2, nim: 60, label: "Day 6", mega: false },
-  { day: 7, chests: 4, nim: 150, label: "MEGA 7", mega: true },
+  { day: 1, chests: 1, nim: 1, label: "Day 1", mega: false },
+  { day: 2, chests: 1, nim: 2, label: "Day 2", mega: false },
+  { day: 3, chests: 1, nim: 3, label: "Day 3", mega: false },
+  { day: 4, chests: 2, nim: 4, label: "Day 4", mega: false },
+  { day: 5, chests: 2, nim: 5, label: "Day 5", mega: false },
+  { day: 6, chests: 2, nim: 7, label: "Day 6", mega: false },
+  { day: 7, chests: 4, nim: 10, label: "MEGA 7", mega: true },
 ];
 
 const PAGE_SIZE = 50;

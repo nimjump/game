@@ -159,11 +159,10 @@ func TestAdminBossRewardsConfig(t *testing.T) {
 	}
 }
 
+
 func TestStreakPayoutSchedule(t *testing.T) {
-	st := openTestStore(t)
-	for day, want := range map[int]int{1: 1, 2: 2, 7: 7, 8: 8, 9: 9, 10: 10, 11: 10, 21: 10} {
-		if st.StreakCalendarReward(day).NIM != want || st.ComputeStreakReward(day) != float64(want) {
-			t.Fatalf("day %d expected %d", day, want)
-		}
-	}
+ st:=openTestStore(t)
+ for day,want:=range map[int]int{1:1,2:2,7:7,8:8,9:9,10:10,11:10,21:10}{
+ if st.StreakCalendarReward(day).NIM!=want || st.ComputeStreakReward(day)!=float64(want){ t.Fatalf("day %d expected %d",day,want) }
+ }
 }
