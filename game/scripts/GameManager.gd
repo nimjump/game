@@ -3318,6 +3318,7 @@ func start_replay() -> void:
 
 	_game_over   = false
 	_gameplay_paused = false
+	_revived_this_run = false
 	highest_y   = 0
 	score       = 0
 	_reset_quest_counters()
@@ -3413,6 +3414,7 @@ func seek_to_tick(target_tick: int) -> void:
 
 	# Reset scene (same as start_replay)
 	_game_over = false
+	_revived_this_run = false
 	highest_y  = 0
 	score      = 0
 	_reset_quest_counters()
@@ -3537,6 +3539,10 @@ func prep_worker_job() -> void:
 	_replay_seed        = 0
 	_replay_player_seed = 0
 	_replay_char        = 0
+	_replay_gyro_active = false
+	_rle_pending_fire   = false
+	_last_tick_fire     = false
+	boss_bonus_score    = 0
 	_replay_nickname    = ""
 	_replay_total_ticks = 0
 	_replay_tick        = 0
