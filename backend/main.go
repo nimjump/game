@@ -271,6 +271,7 @@ func main() {
 	// EVERY write — including outgoing payouts/refunds — crash-durable too.)
 	opts := badger.DefaultOptions(dbPath).
 		WithLogger(nil).
+		WithMetricsEnabled(false).
 		WithSyncWrites(true).
 		WithMemTableSize(8 << 20).      // 8 MB memtable (default 64 MB)
 		WithValueThreshold(64 << 10).   // 64 KB value threshold (keeps large replay logs in vlog, fits < maxBatchSize)
